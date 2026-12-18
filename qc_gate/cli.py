@@ -43,19 +43,25 @@ def main(argv=None) -> int:
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("scan")
     s.add_argument("--folder", required=True)
+    s.add_argument("--match", help="only check videos whose name matches this regex (e.g. 'Final')")
     s.add_argument("--out", help="write the QC note here (default: new NOTES - QC Gate file in the folder)")
     s.add_argument("--json", action="store_true", help="print results as JSON")
     a = p.parse_args(argv)
 
+    import re as _re
     folder = t.approved(a.folder, exists=True, folder=True)
-    videos = sorted(p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in VIDEO_EXTS)
+    videos = sorted(p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in VIDEO_EXTS
+                    and (not a.match or _re.search(a.match, p.name, _re.I)))
     results = [check_video(v) for v in videos]
     if a.json:
         print(json.dumps({"folder": str(folder), "videos": results}, indent=2))
     if a.out:
         out = t.approved(a.out, exists=False)
     else:
-        out = t.approved(str(folder / f"NOTES - QC Gate - {dt.date.today().isoformat()}.md"), exists=False)
+        base = folder / f"NOTES - QC Gate - {dt.date.today().isoformat()}"
+        out = base.with_suffix(".md") if not base.with_suffix(".md").exists() else \
+            folder / f"NOTES - QC Gate - {dt.datetime.now().strftime('%Y-%m-%d-%H%M')}.md"
+        out = t.approved(str(out), exists=False)
     out.write_text(note_text(results), encoding="utf-8")
     if not a.json:
         print(f"Checked {len(results)} video(s); wrote {out}")
