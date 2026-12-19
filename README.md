@@ -3,15 +3,26 @@
 Read-only quality checks on finished videos: ffprobe stream info, EBU R128
 integrated loudness + true peak (ffmpeg ebur128), and a full decode pass
 (`-xerror`). Writes one Notes-Rule QC note into the folder; never modifies
-videos. Numbers only — you judge against your target loudness.
+videos.
 
-## Use
+## Verdicts and exit status
+
+- `PASS` (exit 0): probe and full decode succeeded, integrated loudness and true
+  peak were measured, and true peak is at or below the ceiling.
+- `FAIL` (exit 1): probe or decode failed, or true peak is above the ceiling.
+- `INCOMPLETE` (exit 2): a required measurement/check is missing or could not
+  complete, including an empty scan. This is not a pass.
+
+The default true-peak ceiling is **-1.0 dBFS** and is explicit:
 
 ```
-py -m qc_gate scan --folder C:\...\renders [--out NOTE.md] [--json]
+py -m qc_gate scan --folder C:\...\renders [--out NOTE.md] [--json] [--true-peak-ceiling-dbfs -1.0]
 ```
 
-Default note: `NOTES - QC Gate - <date>.md` in the scanned folder.
+Default note: `NOTES - QC Gate - <date>.md` in the scanned folder. Notes carry
+per-file status/reasons, integrated loudness, true peak, decode result, the
+ceiling, and overall status. PASS does not judge integrated loudness against an
+artistic target; that target remains a separate decision.
 
 ## Tests
 
@@ -19,5 +30,7 @@ Default note: `NOTES - QC Gate - <date>.md` in the scanned folder.
 py -m pytest tests/ -q
 ```
 
-Fake-runner tests plus a real-ffmpeg test on a synthetic tone (skipped if
-ffmpeg is absent). No paid APIs, no real media.
+Fake-runner and CLI-exit tests plus a real-ffmpeg test on a synthetic tone
+(skipped if ffmpeg is absent). No paid APIs, no real media.
+
+Vibe Computer Code

@@ -20,20 +20,87 @@ import transcriber as t  # approved-path rules
 from . import __version__
 from .checks import DEFAULT_FFBIN, VIDEO_EXTS, check_video
 
+DEFAULT_TRUE_PEAK_CEILING_DBFS = -1.0
+EXIT_BY_STATUS = {"PASS": 0, "FAIL": 1, "INCOMPLETE": 2}
 
-def note_text(results: list[dict]) -> str:
+
+def assess_result(result: dict, true_peak_ceiling_dbfs=DEFAULT_TRUE_PEAK_CEILING_DBFS):
+    """Return (status, reasons) without hiding failed or missing checks."""
+    failures = []
+    incomplete = []
+    streams = result.get("streams")
+    if streams is None:
+        incomplete.append("probe_missing")
+    elif not streams.get("ok", False):
+        failures.append("probe_failed")
+
+    decode = result.get("decode")
+    if decode is None:
+        incomplete.append("decode_missing")
+    elif not decode.get("ok", False):
+        failures.append("decode_failed")
+
+    loudness = result.get("loudness") or {}
+    integrated = loudness.get("integrated_lufs")
+    true_peak = loudness.get("true_peak_dbfs")
+    if integrated is None:
+        incomplete.append("integrated_loudness_missing")
+    if true_peak is None:
+        incomplete.append("true_peak_missing")
+    elif true_peak > true_peak_ceiling_dbfs:
+        failures.append("true_peak_over_ceiling")
+    if loudness.get("ok") is False and integrated is not None and true_peak is not None:
+        incomplete.append("loudness_measurement_incomplete")
+    if result.get("check_error"):
+        incomplete.append("check_error")
+
+    if failures:
+        return "FAIL", failures + incomplete
+    if incomplete:
+        return "INCOMPLETE", incomplete
+    return "PASS", []
+
+
+def overall_status(results: list[dict]) -> str:
+    statuses = [r.get("qc_status") for r in results]
+    if "FAIL" in statuses:
+        return "FAIL"
+    if not statuses or "INCOMPLETE" in statuses or any(s != "PASS" for s in statuses):
+        return "INCOMPLETE"
+    return "PASS"
+
+
+def note_text(results: list[dict], true_peak_ceiling_dbfs=DEFAULT_TRUE_PEAK_CEILING_DBFS) -> str:
     today = dt.date.today().isoformat()
+    for r in results:
+        if r.get("qc_status") is None:
+            r["qc_status"], r["qc_reasons"] = assess_result(r, true_peak_ceiling_dbfs)
+    status = overall_status(results)
     lines = [
         f"# NOTES - QC Gate - {today}",
-        f"{today} QC Gate (Vibe, qc-gate {__version__}): scanned {len(results)} video(s) in this folder.",
-        "Read-only check; no video was modified. Numbers only — judge against your target loudness.",
+        f"{today} QC Gate (Vibe Computer Code, qc-gate {__version__}): scanned {len(results)} video(s) in this folder.",
+        f"Overall: **{status}**. True-peak ceiling: {true_peak_ceiling_dbfs} dBFS. Exit codes: PASS=0, FAIL=1, INCOMPLETE=2.",
+        "Read-only check; no video was modified. PASS covers probe/decode/measurements/true peak only; integrated loudness still needs judgment against your target.",
         "",
     ]
     for r in results:
-        lu = r["loudness"]
+        lu = r.get("loudness") or {}
         lufs = f"{lu['integrated_lufs']} LUFS" if lu.get("integrated_lufs") is not None else "n/a"
-        dec = "clean" if r["decode"]["ok"] else f"{r['decode']['error_count']} decode error(s)"
-        lines.append(f"- {Path(r['file']).name} ({r['size_mb']} MB): integrated {lufs}, decode {dec}")
+        peak = f"{lu['true_peak_dbfs']} dBFS" if lu.get("true_peak_dbfs") is not None else "n/a"
+        decode = r.get("decode") or {}
+        if decode.get("ok"):
+            dec = "clean"
+        elif decode:
+            dec = f"FAILED ({decode.get('error_count', 0)} error line(s))"
+        else:
+            dec = "n/a"
+        qc_status = r.get("qc_status")
+        reasons = r.get("qc_reasons")
+        if qc_status is None:
+            qc_status, reasons = assess_result(r, true_peak_ceiling_dbfs)
+        reason_text = f"; reasons: {', '.join(reasons)}" if reasons else ""
+        lines.append(f"- **{qc_status}** {Path(r['file']).name} ({r.get('size_mb', 'n/a')} MB): "
+                     f"integrated {lufs}, true peak {peak}, decode {dec}{reason_text}")
     return "\n".join(lines) + "\n"
 
 
@@ -46,15 +113,30 @@ def main(argv=None) -> int:
     s.add_argument("--match", help="only check videos whose name matches this regex (e.g. 'Final')")
     s.add_argument("--out", help="write the QC note here (default: new NOTES - QC Gate file in the folder)")
     s.add_argument("--json", action="store_true", help="print results as JSON")
+    s.add_argument("--true-peak-ceiling-dbfs", type=float,
+                   default=DEFAULT_TRUE_PEAK_CEILING_DBFS,
+                   help=f"FAIL above this true peak (default {DEFAULT_TRUE_PEAK_CEILING_DBFS} dBFS)")
     a = p.parse_args(argv)
 
     import re as _re
     folder = t.approved(a.folder, exists=True, folder=True)
     videos = sorted(p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in VIDEO_EXTS
                     and (not a.match or _re.search(a.match, p.name, _re.I)))
-    results = [check_video(v) for v in videos]
+    results = []
+    for video in videos:
+        try:
+            result = check_video(video)
+        except Exception as exc:
+            result = {"file": str(video), "size_mb": "n/a",
+                      "check_error": f"{type(exc).__name__}: {exc}"}
+        result["qc_status"], result["qc_reasons"] = assess_result(
+            result, a.true_peak_ceiling_dbfs)
+        results.append(result)
+    status = overall_status(results)
     if a.json:
-        print(json.dumps({"folder": str(folder), "videos": results}, indent=2))
+        print(json.dumps({"folder": str(folder), "status": status,
+                          "true_peak_ceiling_dbfs": a.true_peak_ceiling_dbfs,
+                          "videos": results}, indent=2))
     if a.out:
         out = t.approved(a.out, exists=False)
     else:
@@ -62,10 +144,10 @@ def main(argv=None) -> int:
         out = base.with_suffix(".md") if not base.with_suffix(".md").exists() else \
             folder / f"NOTES - QC Gate - {dt.datetime.now().strftime('%Y-%m-%d-%H%M')}.md"
         out = t.approved(str(out), exists=False)
-    out.write_text(note_text(results), encoding="utf-8")
+    out.write_text(note_text(results, a.true_peak_ceiling_dbfs), encoding="utf-8")
     if not a.json:
-        print(f"Checked {len(results)} video(s); wrote {out}")
-    return 0
+        print(f"{status}: checked {len(results)} video(s); wrote {out}")
+    return EXIT_BY_STATUS[status]
 
 
 if __name__ == "__main__":

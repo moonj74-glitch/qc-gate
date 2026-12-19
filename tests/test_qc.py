@@ -1,3 +1,4 @@
+import copy
 import json
 import subprocess
 import wave
@@ -6,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from qc_gate import checks
-from qc_gate.cli import note_text
+from qc_gate.cli import assess_result, main, note_text
 
 FFBIN = checks.DEFAULT_FFBIN
 HAS_FFMPEG = (FFBIN / "ffmpeg.exe").exists() and (FFBIN / "ffprobe.exe").exists()
@@ -67,3 +68,79 @@ def test_real_ffmpeg_on_synthetic_tone(tmp_path):
     res = checks.check_video(mp4)
     assert res["streams"]["ok"] and res["decode"]["ok"]
     assert res["loudness"]["integrated_lufs"] is not None
+
+
+def clean_result():
+    return {"file": "C:/x/song.mp4", "size_mb": 12.0,
+            "streams": {"ok": True, "streams": []},
+            "loudness": {"ok": True, "integrated_lufs": -14.0, "true_peak_dbfs": -1.5},
+            "decode": {"ok": True, "error_count": 0}}
+
+
+def test_assessment_pass_fail_and_incomplete():
+    assert assess_result(clean_result()) == ("PASS", [])
+
+    peak = clean_result()
+    peak["loudness"]["true_peak_dbfs"] = -0.5
+    assert assess_result(peak)[0] == "FAIL"
+    assert "true_peak_over_ceiling" in assess_result(peak)[1]
+
+    decode = clean_result()
+    decode["decode"] = {"ok": False, "error_count": 1}
+    assert assess_result(decode)[0] == "FAIL"
+
+    probe = clean_result()
+    probe["streams"] = {"ok": False, "error": "bad probe"}
+    assert assess_result(probe)[0] == "FAIL"
+
+    missing = clean_result()
+    missing["loudness"]["true_peak_dbfs"] = None
+    missing["loudness"]["ok"] = False
+    assert assess_result(missing)[0] == "INCOMPLETE"
+    assert "true_peak_missing" in assess_result(missing)[1]
+
+
+def test_note_carries_status_true_peak_and_reasons():
+    result = clean_result()
+    result["loudness"]["true_peak_dbfs"] = -0.25
+    text = note_text([result])
+    assert "Overall: **FAIL**" in text
+    assert "**FAIL** song.mp4" in text
+    assert "true peak -0.25 dBFS" in text
+    assert "true_peak_over_ceiling" in text
+
+
+def test_cli_exit_status_and_note_for_pass_fail_incomplete(tmp_path, monkeypatch):
+    folder = tmp_path / "videos"
+    folder.mkdir()
+    (folder / "song.mp4").write_bytes(b"synthetic")
+    monkeypatch.setattr("qc_gate.cli.t.approved",
+                        lambda value, exists=False, folder=False: Path(value))
+    current = clean_result()
+    monkeypatch.setattr("qc_gate.cli.check_video", lambda video: copy.deepcopy(current))
+
+    pass_out = tmp_path / "pass.md"
+    assert main(["scan", "--folder", str(folder), "--out", str(pass_out)]) == 0
+    assert "Overall: **PASS**" in pass_out.read_text(encoding="utf-8")
+
+    current["decode"] = {"ok": False, "error_count": 1, "errors": ["boom"]}
+    fail_out = tmp_path / "fail.md"
+    assert main(["scan", "--folder", str(folder), "--out", str(fail_out)]) == 1
+    assert "Overall: **FAIL**" in fail_out.read_text(encoding="utf-8")
+
+    current = clean_result()
+    current["loudness"]["true_peak_dbfs"] = None
+    current["loudness"]["ok"] = False
+    incomplete_out = tmp_path / "incomplete.md"
+    assert main(["scan", "--folder", str(folder), "--out", str(incomplete_out)]) == 2
+    assert "Overall: **INCOMPLETE**" in incomplete_out.read_text(encoding="utf-8")
+
+
+def test_cli_empty_scan_is_incomplete(tmp_path, monkeypatch):
+    folder = tmp_path / "empty"
+    folder.mkdir()
+    monkeypatch.setattr("qc_gate.cli.t.approved",
+                        lambda value, exists=False, folder=False: Path(value))
+    out = tmp_path / "empty.md"
+    assert main(["scan", "--folder", str(folder), "--out", str(out)]) == 2
+    assert "Overall: **INCOMPLETE**" in out.read_text(encoding="utf-8")

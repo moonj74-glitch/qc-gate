@@ -39,9 +39,12 @@ def loudness(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
     text = r.stderr
     m = _LUFS.findall(text)
     p = _TP.findall(text)
-    return {"ok": bool(m), "integrated_lufs": float(m[-1]) if m else None,
+    return {"ok": r.returncode == 0 and bool(m) and bool(p),
+            "returncode": r.returncode,
+            "integrated_lufs": float(m[-1]) if m else None,
             "true_peak_dbfs": float(p[-1]) if p else None,
-            "note": "numbers only — judge against your target (e.g. -14 LUFS for web)"}
+            "error": r.stderr.strip()[:300] if r.returncode != 0 else None,
+            "note": "numbers only — judge integrated loudness against your target (e.g. -14 LUFS for web)"}
 
 
 def decode_errors(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
