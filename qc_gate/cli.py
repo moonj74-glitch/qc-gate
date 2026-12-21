@@ -21,7 +21,24 @@ from . import __version__
 from .checks import DEFAULT_FFBIN, VIDEO_EXTS, check_video
 
 
-def note_text(results: list[dict]) -> str:
+def verdict_for(r: dict, target_lufs, max_true_peak) -> str:
+    """PASS/FAIL text only; numbers stay numbers. FAIL on decode errors, missing
+    loudness, or true peak over the ceiling (default -1.0 dBTP)."""
+    import math
+    if not r["decode"]["ok"]:
+        return "FAIL (decode)"
+    lu = r["loudness"]
+    tp = lu.get("true_peak_dbfs")
+    if tp is None or not math.isfinite(tp) or not lu.get("ok"):
+        return "FAIL (no loudness)"
+    if max_true_peak is not None and tp > max_true_peak:
+        return f"FAIL (true peak {tp} dBTP > {max_true_peak} dBTP)"
+    if target_lufs is not None and lu.get("integrated_lufs") is not None and abs(lu["integrated_lufs"] - target_lufs) > 0.5:
+        return f"WARN (loudness {lu['integrated_lufs']} LUFS vs target {target_lufs})"
+    return "PASS"
+
+
+def note_text(results: list[dict], target_lufs=None, max_true_peak=-1.0) -> str:
     today = dt.date.today().isoformat()
     lines = [
         f"# NOTES - QC Gate - {today}",
@@ -32,8 +49,10 @@ def note_text(results: list[dict]) -> str:
     for r in results:
         lu = r["loudness"]
         lufs = f"{lu['integrated_lufs']} LUFS" if lu.get("integrated_lufs") is not None else "n/a"
+        tp = f"{lu['true_peak_dbfs']} dBTP" if lu.get("true_peak_dbfs") is not None else "n/a"
         dec = "clean" if r["decode"]["ok"] else f"{r['decode']['error_count']} decode error(s)"
-        lines.append(f"- {Path(r['file']).name} ({r['size_mb']} MB): integrated {lufs}, decode {dec}")
+        verdict = verdict_for(r, target_lufs, max_true_peak)
+        lines.append(f"- {Path(r['file']).name} ({r['size_mb']} MB): integrated {lufs}, true peak {tp}, decode {dec} -> {verdict}")
     return "\n".join(lines) + "\n"
 
 
@@ -46,6 +65,8 @@ def main(argv=None) -> int:
     s.add_argument("--match", help="only check videos whose name matches this regex (e.g. 'Final')")
     s.add_argument("--out", help="write the QC note here (default: new NOTES - QC Gate file in the folder)")
     s.add_argument("--json", action="store_true", help="print results as JSON")
+    s.add_argument("--max-true-peak", type=float, default=-1.0, help="true-peak ceiling in dBTP (default -1.0)")
+    s.add_argument("--target-lufs", type=float, default=None, help="optional loudness target in LUFS (warn only)")
     a = p.parse_args(argv)
 
     import re as _re
@@ -62,10 +83,11 @@ def main(argv=None) -> int:
         out = base.with_suffix(".md") if not base.with_suffix(".md").exists() else \
             folder / f"NOTES - QC Gate - {dt.datetime.now().strftime('%Y-%m-%d-%H%M')}.md"
         out = t.approved(str(out), exists=False)
-    out.write_text(note_text(results), encoding="utf-8")
+    out.write_text(note_text(results, target_lufs=a.target_lufs, max_true_peak=a.max_true_peak), encoding="utf-8")
+    failed = [r for r in results if verdict_for(r, a.target_lufs, a.max_true_peak).startswith("FAIL")]
     if not a.json:
         print(f"Checked {len(results)} video(s); wrote {out}")
-    return 0
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

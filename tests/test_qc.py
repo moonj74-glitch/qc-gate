@@ -67,3 +67,27 @@ def test_real_ffmpeg_on_synthetic_tone(tmp_path):
     res = checks.check_video(mp4)
     assert res["streams"]["ok"] and res["decode"]["ok"]
     assert res["loudness"]["integrated_lufs"] is not None
+
+
+def test_gate_exit_code_and_true_peak_default(tmp_path, monkeypatch):
+    import sys, types, pathlib
+    if "transcriber" not in sys.modules:
+        fake = types.ModuleType("transcriber"); fake.approved = lambda p, exists=True, folder=False: pathlib.Path(p)
+        sys.modules["transcriber"] = fake
+    from qc_gate import checks, cli
+    def fake_run(cmd):
+        class R: pass
+        r = R()
+        if "ffprobe" in cmd[0]:
+            r.returncode = 0; r.stdout = '{"streams":[],"format":{"duration":"1.0"}}'; r.stderr = ""
+        elif "ebur128" in " ".join(cmd):
+            r.returncode = 0; r.stderr = "I: -23.0 LUFS\nPeak: -0.5 dBFS\n"; r.stdout = ""
+        else:
+            r.returncode = 1; r.stderr = "boom\n"; r.stdout = ""
+        return r
+    monkeypatch.setattr(checks, "_run", fake_run)
+    v = tmp_path / "song.mp4"; v.write_bytes(b"x" * 100)
+    rc = cli.main(["scan", "--folder", str(tmp_path), "--json"])
+    assert rc == 1, "decode failure + TP over -1.0 dBTP default must exit 1"
+    txt = cli.note_text([checks.check_video(v)], max_true_peak=-1.0)
+    assert "-0.5 dBTP" in txt and "FAIL" in txt, "note must include true peak and verdict"
