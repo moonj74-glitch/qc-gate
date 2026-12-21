@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -24,8 +25,21 @@ DEFAULT_TRUE_PEAK_CEILING_DBFS = -1.0
 EXIT_BY_STATUS = {"PASS": 0, "FAIL": 1, "INCOMPLETE": 2}
 
 
+def finite_dbfs(text: str) -> float:
+    """A ceiling must be a real number. "nan" or "inf" would make every true peak pass."""
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number: {text!r}")
+    if not math.isfinite(value):
+        raise argparse.ArgumentTypeError(f"the ceiling must be a finite number, not {text!r}")
+    return value
+
+
 def assess_result(result: dict, true_peak_ceiling_dbfs=DEFAULT_TRUE_PEAK_CEILING_DBFS):
     """Return (status, reasons) without hiding failed or missing checks."""
+    if not isinstance(true_peak_ceiling_dbfs, (int, float)) or not math.isfinite(true_peak_ceiling_dbfs):
+        raise ValueError(f"true-peak ceiling must be a finite number, not {true_peak_ceiling_dbfs!r}")
     failures = []
     incomplete = []
     streams = result.get("streams")
@@ -113,7 +127,7 @@ def main(argv=None) -> int:
     s.add_argument("--match", help="only check videos whose name matches this regex (e.g. 'Final')")
     s.add_argument("--out", help="write the QC note here (default: new NOTES - QC Gate file in the folder)")
     s.add_argument("--json", action="store_true", help="print results as JSON")
-    s.add_argument("--true-peak-ceiling-dbfs", type=float,
+    s.add_argument("--true-peak-ceiling-dbfs", type=finite_dbfs,
                    default=DEFAULT_TRUE_PEAK_CEILING_DBFS,
                    help=f"FAIL above this true peak (default {DEFAULT_TRUE_PEAK_CEILING_DBFS} dBFS)")
     a = p.parse_args(argv)

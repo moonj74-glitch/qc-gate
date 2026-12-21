@@ -13,7 +13,8 @@ videos.
 - `INCOMPLETE` (exit 2): a required measurement/check is missing or could not
   complete, including an empty scan. This is not a pass.
 
-The default true-peak ceiling is **-1.0 dBFS** and is explicit:
+The default true-peak ceiling is **-1.0 dBFS**. It must be a finite number: "nan" or "inf" is refused (exit 2), because either would let every true peak pass.
+The ceiling is explicit:
 
 ```
 py -m qc_gate scan --folder C:\...\renders [--out NOTE.md] [--json] [--true-peak-ceiling-dbfs -1.0]

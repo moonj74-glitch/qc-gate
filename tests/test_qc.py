@@ -144,3 +144,47 @@ def test_cli_empty_scan_is_incomplete(tmp_path, monkeypatch):
     out = tmp_path / "empty.md"
     assert main(["scan", "--folder", str(folder), "--out", str(out)]) == 2
     assert "Overall: **INCOMPLETE**" in out.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("ceiling", ["nan", "NaN", "inf", "-inf", "Infinity"])
+def test_cli_refuses_a_ceiling_that_would_pass_everything(tmp_path, monkeypatch, ceiling):
+    # With a "nan" ceiling, "true peak > ceiling" is always false, so a clipped video would PASS.
+    folder = tmp_path / "renders"
+    folder.mkdir()
+    (folder / "clipped.mp4").write_bytes(b"x")
+    monkeypatch.setattr("qc_gate.cli.t.approved",
+                        lambda path, exists=False, folder=False: Path(path))
+    hot = {"file": "clipped.mp4", "size_mb": 1.0, "streams": {"ok": True},
+           "decode": {"ok": True, "error_count": 0},
+           "loudness": {"ok": True, "integrated_lufs": -14.0, "true_peak_dbfs": 2.5}}
+    monkeypatch.setattr("qc_gate.cli.check_video", lambda video: copy.deepcopy(hot))
+    out = tmp_path / "note.md"
+    with pytest.raises(SystemExit) as stop:
+        main(["scan", "--folder", str(folder), "--out", str(out),
+              "--true-peak-ceiling-dbfs", ceiling])
+    assert stop.value.code == 2
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("ceiling", [float("nan"), float("inf"), "-1.0"])
+def test_assessment_refuses_a_ceiling_that_is_not_a_finite_number(ceiling):
+    hot = {"streams": {"ok": True}, "decode": {"ok": True},
+           "loudness": {"ok": True, "integrated_lufs": -14.0, "true_peak_dbfs": 2.5}}
+    with pytest.raises(ValueError):
+        assess_result(hot, ceiling)
+
+
+def test_cli_still_takes_a_normal_ceiling(tmp_path, monkeypatch):
+    folder = tmp_path / "renders"
+    folder.mkdir()
+    (folder / "quiet.mp4").write_bytes(b"x")
+    monkeypatch.setattr("qc_gate.cli.t.approved",
+                        lambda path, exists=False, folder=False: Path(path))
+    quiet = {"file": "quiet.mp4", "size_mb": 1.0, "streams": {"ok": True},
+             "decode": {"ok": True, "error_count": 0},
+             "loudness": {"ok": True, "integrated_lufs": -16.0, "true_peak_dbfs": -2.0}}
+    monkeypatch.setattr("qc_gate.cli.check_video", lambda video: copy.deepcopy(quiet))
+    assert main(["scan", "--folder", str(folder), "--out", str(tmp_path / "a.md"),
+                 "--true-peak-ceiling-dbfs", "-3"]) == 1
+    assert main(["scan", "--folder", str(folder), "--out", str(tmp_path / "b.md"),
+                 "--true-peak-ceiling-dbfs", "-1.5"]) == 0
