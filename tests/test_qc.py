@@ -91,3 +91,38 @@ def test_gate_exit_code_and_true_peak_default(tmp_path, monkeypatch):
     assert rc == 1, "decode failure + TP over -1.0 dBTP default must exit 1"
     txt = cli.note_text([checks.check_video(v)], max_true_peak=-1.0)
     assert "-0.5 dBTP" in txt and "FAIL" in txt, "note must include true peak and verdict"
+
+
+def test_nonfinite_cli_settings_rejected_and_fail_closed(tmp_path, monkeypatch):
+    import sys, types, pathlib, math, json
+    if "transcriber" not in sys.modules:
+        fake = types.ModuleType("transcriber"); fake.approved = lambda p, exists=True, folder=False: pathlib.Path(p)
+        sys.modules["transcriber"] = fake
+    from qc_gate import checks, cli
+    # nan CLI arg must be rejected (argparse error -> SystemExit)
+    try:
+        cli.main(["scan", "--folder", str(tmp_path), "--max-true-peak", "nan"])
+        raise AssertionError("nan accepted")
+    except SystemExit:
+        pass
+    # verdict_for fails closed on probe failure / None / NaN loudness
+    bad = {"file": "x", "streams": {"ok": False}, "decode": {"ok": True},
+           "loudness": {"ok": True, "integrated_lufs": -14.0, "true_peak_dbfs": -2.0}}
+    assert cli.verdict_for(bad, None, -1.0).startswith("FAIL")
+    for lu in ({"ok": True, "integrated_lufs": None, "true_peak_dbfs": -2.0},
+               {"ok": True, "integrated_lufs": float("nan"), "true_peak_dbfs": -2.0},
+               {"ok": False, "integrated_lufs": -14.0, "true_peak_dbfs": -2.0}):
+        r = {"file": "x", "streams": {"ok": True}, "decode": {"ok": True}, "loudness": lu}
+        assert cli.verdict_for(r, None, -1.0) == "FAIL (no loudness)"
+    # empty scan exits 2 with a clear message
+    rc = cli.main(["scan", "--folder", str(tmp_path), "--json"])
+    assert rc == 2
+    # loudness(): failed subprocess with partial numbers is not ok
+    def fake_run_fail(cmd):
+        class R: pass
+        r = R(); r.returncode = 1; r.stderr = "I: -14.0 LUFS\nPeak: -0.5 dBFS\n"; r.stdout = ""
+        return r
+    monkeypatch.setattr(checks, "_run", fake_run_fail)
+    out = checks.loudness(tmp_path / "a.mp4")
+    assert out["ok"] is False and out["integrated_lufs"] is None
+    json.dumps(out, allow_nan=False)

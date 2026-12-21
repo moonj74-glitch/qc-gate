@@ -39,8 +39,16 @@ def loudness(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
     text = r.stderr
     m = _LUFS.findall(text)
     p = _TP.findall(text)
-    return {"ok": bool(m), "integrated_lufs": float(m[-1]) if m else None,
-            "true_peak_dbfs": float(p[-1]) if p else None,
+    import math as _math
+    lu = float(m[-1]) if m else None
+    tp = float(p[-1]) if p else None
+    # A failed subprocess is never green just because it printed partial numbers.
+    ok = r.returncode == 0 and lu is not None and tp is not None \
+        and _math.isfinite(lu) and _math.isfinite(tp)
+    # On any failure, do not present partial numbers as data.
+    return {"ok": ok,
+            "integrated_lufs": lu if ok else None,
+            "true_peak_dbfs": tp if ok else None,
             "note": "numbers only — judge against your target (e.g. -14 LUFS for web)"}
 
 
