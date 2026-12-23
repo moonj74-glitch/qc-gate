@@ -188,3 +188,28 @@ def test_cli_still_takes_a_normal_ceiling(tmp_path, monkeypatch):
                  "--true-peak-ceiling-dbfs", "-3"]) == 1
     assert main(["scan", "--folder", str(folder), "--out", str(tmp_path / "b.md"),
                  "--true-peak-ceiling-dbfs", "-1.5"]) == 0
+
+
+def test_decode_error_lines_fail_even_when_ffmpeg_exits_zero(tmp_path, monkeypatch):
+    """Real ffmpeg 6.1 decodes a corrupted H.264 stream with exit code 0 while
+    printing "error while decoding MB" / "corrupt decoded frame" lines. That file
+    used to PASS with "decode clean"; it must FAIL."""
+    corrupt = ("[h264 @ 0x1] error while decoding MB 32 18, bytestream 2069\n"
+               "[vist#0:0/h264 @ 0x2] corrupt decoded frame\n")
+
+    def run(cmd):
+        joined = " ".join(cmd)
+        if "ffprobe" in joined:
+            return subprocess.CompletedProcess(cmd, 0, stdout='{"streams": [], "format": {"duration": "4"}}', stderr="")
+        if "ebur128" in joined:
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="    I: -21.8 LUFS\n  Peak: -17.7 dBFS\n")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr=corrupt)
+
+    monkeypatch.setattr(checks, "_run", run)
+    v = tmp_path / "corrupt.mp4"
+    v.write_bytes(b"fake")
+    r = checks.check_video(v)
+    assert r["decode"]["ok"] is False and r["decode"]["error_count"] == 2
+    status, reasons = assess_result(r)
+    assert status == "FAIL" and "decode_failed" in reasons
+    assert "decode clean" not in note_text([r])

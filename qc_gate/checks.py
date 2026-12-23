@@ -48,11 +48,14 @@ def loudness(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
 
 
 def decode_errors(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
-    """Decode the whole file; count errors. -xerror makes ffmpeg stop at the first."""
+    """Decode the whole file; count errors. -xerror stops ffmpeg on some errors, but
+    ffmpeg still exits 0 after concealing corrupt frames ("error while decoding MB",
+    "corrupt decoded frame"), so any error-level line also fails the decode."""
     r = _run([str(Path(ffbin) / "ffmpeg.exe"), "-hide_banner", "-loglevel", "error", "-xerror",
               "-nostdin", "-i", str(video), "-f", "null", "-"])
     errs = [l for l in r.stderr.splitlines() if l.strip()]
-    return {"ok": r.returncode == 0, "errors": errs[:10], "error_count": len(errs)}
+    return {"ok": r.returncode == 0 and not errs, "returncode": r.returncode,
+            "errors": errs[:10], "error_count": len(errs)}
 
 
 def check_video(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
