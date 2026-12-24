@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import subprocess
 from pathlib import Path
@@ -15,6 +16,15 @@ def _run(cmd: list) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, capture_output=True, text=True, timeout=600)
 
 
+def _seconds(value):
+    """ffprobe writes "N/A" when a file does not say how long it is. That is not a fault in the check."""
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return None
+    return value if math.isfinite(value) else None
+
+
 def probe_streams(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
     r = _run([str(Path(ffbin) / "ffprobe.exe"), "-v", "error", "-show_streams",
               "-show_format", "-of", "json", str(video)])
@@ -25,11 +35,11 @@ def probe_streams(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
                 "resolution": f"{s.get('width')}x{s.get('height')}" if s.get("width") else None,
                 "duration": s.get("duration")} for s in data.get("streams", [])]
     return {"ok": True, "streams": streams,
-            "duration": float(data.get("format", {}).get("duration") or 0)}
+            "duration": _seconds(data.get("format", {}).get("duration"))}
 
 
-_LUFS = re.compile(r"I:\s*(-?\d+(?:\.\d+)?)\s*LUFS")
-_TP = re.compile(r"Peak:\s*(-?\d+(?:\.\d+)?)\s*dBFS")
+_LUFS = re.compile(r"I:\s*(-?(?:\d+(?:\.\d+)?|inf))\s*LUFS")
+_TP = re.compile(r"Peak:\s*(-?(?:\d+(?:\.\d+)?|inf))\s*dBFS")  # "-inf" is digital silence
 
 
 def loudness(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
@@ -39,10 +49,13 @@ def loudness(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
     text = r.stderr
     m = _LUFS.findall(text)
     p = _TP.findall(text)
+    silent = bool(p) and p[-1] == "-inf"  # measured: every sample is zero
+    lufs = float(m[-1]) if m and "inf" not in m[-1] else None
     return {"ok": r.returncode == 0 and bool(m) and bool(p),
             "returncode": r.returncode,
-            "integrated_lufs": float(m[-1]) if m else None,
-            "true_peak_dbfs": float(p[-1]) if p else None,
+            "silent": silent,
+            "integrated_lufs": lufs,
+            "true_peak_dbfs": float(p[-1]) if p and "inf" not in p[-1] else None,
             "error": r.stderr.strip()[:300] if r.returncode != 0 else None,
             "note": "numbers only — judge integrated loudness against your target (e.g. -14 LUFS for web)"}
 

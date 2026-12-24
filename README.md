@@ -13,6 +13,10 @@ videos.
 - `INCOMPLETE` (exit 2): a required measurement/check is missing or could not
   complete, including an empty scan. This is not a pass.
 
+A video with no soundtrack, or a soundtrack that is silent all the way through, is
+`INCOMPLETE` and the note says which. If the videos are meant to have no sound, add
+`--silent-ok`: silence then passes, and any sound is a `FAIL`.
+
 The default true-peak ceiling is **-1.0 dBFS**. It must be a finite number: "nan" or "inf" is refused (exit 2), because either would let every true peak pass.
 The ceiling is explicit:
 

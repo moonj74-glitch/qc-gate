@@ -36,8 +36,20 @@ def finite_dbfs(text: str) -> float:
     return value
 
 
-def assess_result(result: dict, true_peak_ceiling_dbfs=DEFAULT_TRUE_PEAK_CEILING_DBFS):
-    """Return (status, reasons) without hiding failed or missing checks."""
+def soundtrack(result: dict) -> str:
+    """"none" (no audio in the file), "silent" (audio, every sample zero) or "sound"."""
+    streams = result.get("streams") or {}
+    if streams.get("ok") and streams.get("streams") and \
+            not any(s.get("codec_type") == "audio" for s in streams["streams"]):
+        return "none"
+    return "silent" if (result.get("loudness") or {}).get("silent") else "sound"
+
+
+def assess_result(result: dict, true_peak_ceiling_dbfs=DEFAULT_TRUE_PEAK_CEILING_DBFS, silent_ok: bool = False):
+    """Return (status, reasons) without hiding failed or missing checks.
+
+    A video with no sound is never a quiet PASS: it is INCOMPLETE and says why, unless
+    the person running the check said silence is meant (silent_ok)."""
     if not isinstance(true_peak_ceiling_dbfs, (int, float)) or not math.isfinite(true_peak_ceiling_dbfs):
         raise ValueError(f"true-peak ceiling must be a finite number, not {true_peak_ceiling_dbfs!r}")
     failures = []
@@ -57,12 +69,19 @@ def assess_result(result: dict, true_peak_ceiling_dbfs=DEFAULT_TRUE_PEAK_CEILING
     loudness = result.get("loudness") or {}
     integrated = loudness.get("integrated_lufs")
     true_peak = loudness.get("true_peak_dbfs")
-    if integrated is None:
-        incomplete.append("integrated_loudness_missing")
-    if true_peak is None:
-        incomplete.append("true_peak_missing")
-    elif true_peak > true_peak_ceiling_dbfs:
-        failures.append("true_peak_over_ceiling")
+    track = soundtrack(result)
+    if track != "sound":  # there is nothing to measure
+        if not silent_ok:
+            incomplete.append("no_soundtrack" if track == "none" else "soundtrack_silent")
+    else:
+        if integrated is None:
+            incomplete.append("integrated_loudness_missing")
+        if true_peak is None:
+            incomplete.append("true_peak_missing")
+        elif silent_ok:
+            failures.append("sound_where_silence_was_expected")
+        elif true_peak > true_peak_ceiling_dbfs:
+            failures.append("true_peak_over_ceiling")
     if loudness.get("ok") is False and integrated is not None and true_peak is not None:
         incomplete.append("loudness_measurement_incomplete")
     if result.get("check_error"):
@@ -84,11 +103,11 @@ def overall_status(results: list[dict]) -> str:
     return "PASS"
 
 
-def note_text(results: list[dict], true_peak_ceiling_dbfs=DEFAULT_TRUE_PEAK_CEILING_DBFS) -> str:
+def note_text(results: list[dict], true_peak_ceiling_dbfs=DEFAULT_TRUE_PEAK_CEILING_DBFS, silent_ok: bool = False) -> str:
     today = dt.date.today().isoformat()
     for r in results:
         if r.get("qc_status") is None:
-            r["qc_status"], r["qc_reasons"] = assess_result(r, true_peak_ceiling_dbfs)
+            r["qc_status"], r["qc_reasons"] = assess_result(r, true_peak_ceiling_dbfs, silent_ok)
     status = overall_status(results)
     lines = [
         f"# NOTES - QC Gate - {today}",
@@ -101,6 +120,9 @@ def note_text(results: list[dict], true_peak_ceiling_dbfs=DEFAULT_TRUE_PEAK_CEIL
         lu = r.get("loudness") or {}
         lufs = f"{lu['integrated_lufs']} LUFS" if lu.get("integrated_lufs") is not None else "n/a"
         peak = f"{lu['true_peak_dbfs']} dBFS" if lu.get("true_peak_dbfs") is not None else "n/a"
+        track = soundtrack(r)
+        if track != "sound":
+            lufs = peak = "no soundtrack" if track == "none" else "silent"
         decode = r.get("decode") or {}
         if decode.get("ok"):
             dec = "clean"
@@ -111,7 +133,7 @@ def note_text(results: list[dict], true_peak_ceiling_dbfs=DEFAULT_TRUE_PEAK_CEIL
         qc_status = r.get("qc_status")
         reasons = r.get("qc_reasons")
         if qc_status is None:
-            qc_status, reasons = assess_result(r, true_peak_ceiling_dbfs)
+            qc_status, reasons = assess_result(r, true_peak_ceiling_dbfs, silent_ok)
         reason_text = f"; reasons: {', '.join(reasons)}" if reasons else ""
         lines.append(f"- **{qc_status}** {Path(r['file']).name} ({r.get('size_mb', 'n/a')} MB): "
                      f"integrated {lufs}, true peak {peak}, decode {dec}{reason_text}")
@@ -130,6 +152,8 @@ def main(argv=None) -> int:
     s.add_argument("--true-peak-ceiling-dbfs", type=finite_dbfs,
                    default=DEFAULT_TRUE_PEAK_CEILING_DBFS,
                    help=f"FAIL above this true peak (default {DEFAULT_TRUE_PEAK_CEILING_DBFS} dBFS)")
+    s.add_argument("--silent-ok", action="store_true",
+                   help="these videos are meant to have no sound: silence passes, and any sound FAILS")
     a = p.parse_args(argv)
 
     import re as _re
@@ -144,7 +168,7 @@ def main(argv=None) -> int:
             result = {"file": str(video), "size_mb": "n/a",
                       "check_error": f"{type(exc).__name__}: {exc}"}
         result["qc_status"], result["qc_reasons"] = assess_result(
-            result, a.true_peak_ceiling_dbfs)
+            result, a.true_peak_ceiling_dbfs, a.silent_ok)
         results.append(result)
     status = overall_status(results)
     if a.json:
@@ -158,7 +182,7 @@ def main(argv=None) -> int:
         out = base.with_suffix(".md") if not base.with_suffix(".md").exists() else \
             folder / f"NOTES - QC Gate - {dt.datetime.now().strftime('%Y-%m-%d-%H%M')}.md"
         out = t.approved(str(out), exists=False)
-    out.write_text(note_text(results, a.true_peak_ceiling_dbfs), encoding="utf-8")
+    out.write_text(note_text(results, a.true_peak_ceiling_dbfs, a.silent_ok), encoding="utf-8")
     if not a.json:
         print(f"{status}: checked {len(results)} video(s); wrote {out}")
     return EXIT_BY_STATUS[status]
