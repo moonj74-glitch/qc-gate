@@ -72,7 +72,10 @@ def decode_errors(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
 
 
 def check_video(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
-    return {"file": str(video), "size_mb": round(Path(video).stat().st_size / 2**20, 1),
-            "streams": probe_streams(video, ffbin),
-            "loudness": loudness(video, ffbin),
-            "decode": decode_errors(video, ffbin)}
+    result = {"file": str(video), "size_mb": round(Path(video).stat().st_size / 2**20, 1)}
+    for name, check in (("streams", probe_streams), ("loudness", loudness), ("decode", decode_errors)):
+        try:
+            result[name] = check(video, ffbin)
+        except Exception as exc:  # one check that times out does not throw away the others
+            result["check_error"] = "; ".join(filter(None, [result.get("check_error"), f"{name}: {type(exc).__name__}: {exc}"]))
+    return result
