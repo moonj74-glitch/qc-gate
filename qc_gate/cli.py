@@ -161,6 +161,7 @@ def main(argv=None) -> int:
 
     import re as _re
     folder = t.approved(a.folder, exists=True, folder=True)
+    out = t.approved(a.out, exists=False) if a.out else None  # before the work, so a taken name is told at once
     videos = sorted(p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in VIDEO_EXTS
                     and (not a.match or _re.search(a.match, p.name, _re.I)))
     results = []
@@ -178,14 +179,13 @@ def main(argv=None) -> int:
         print(json.dumps({"folder": str(folder), "status": status,
                           "true_peak_ceiling_dbfs": a.true_peak_ceiling_dbfs,
                           "videos": results}, indent=2))
-    if a.out:
-        out = t.approved(a.out, exists=False)
-    else:
+    if not out:
         base = folder / f"NOTES - QC Gate - {dt.date.today().isoformat()}"
         out = base.with_suffix(".md") if not base.with_suffix(".md").exists() else \
             folder / f"NOTES - QC Gate - {dt.datetime.now().strftime('%Y-%m-%d-%H%M')}.md"
         out = t.approved(str(out), exists=False)
-    out.write_text(note_text(results, a.true_peak_ceiling_dbfs, a.silent_ok), encoding="utf-8")
+    with out.open("x", encoding="utf-8") as f:  # "x": never over a file made meanwhile
+        f.write(note_text(results, a.true_peak_ceiling_dbfs, a.silent_ok))
     if not a.json:
         print(f"{status}: checked {len(results)} video(s); wrote {out}")
     return EXIT_BY_STATUS[status]
