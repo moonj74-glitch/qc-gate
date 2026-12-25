@@ -11,6 +11,7 @@ import argparse
 import datetime as dt
 import json
 import math
+import re
 import sys
 from pathlib import Path
 
@@ -143,6 +144,16 @@ def note_text(results: list[dict], true_peak_ceiling_dbfs=DEFAULT_TRUE_PEAK_CEIL
     return "\n".join(lines) + "\n"
 
 
+def new_file(name) -> Path:
+    """A place for the report, settled before the work starts so a wrong name costs nothing."""
+    out = t.approved(name, exists=False)
+    if out.exists():
+        raise FileExistsError(17, "already there", str(out))
+    if not out.parent.is_dir():
+        raise FileNotFoundError(2, "no such folder", str(out.parent))
+    return out
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="qc-gate", description=__doc__)
     p.add_argument("--version", action="version", version=f"qc-gate {__version__}")
@@ -159,10 +170,10 @@ def main(argv=None) -> int:
                    help="these videos are meant to have no sound: silence passes, and any sound FAILS")
     a = p.parse_args(argv)
 
-    import re as _re
     folder = t.approved(a.folder, exists=True, folder=True)
+    out = new_file(a.out) if a.out else None
     videos = sorted(p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in VIDEO_EXTS
-                    and (not a.match or _re.search(a.match, p.name, _re.I)))
+                    and (not a.match or re.search(a.match, p.name, re.I)))
     results = []
     for video in videos:
         try:
@@ -178,9 +189,7 @@ def main(argv=None) -> int:
         print(json.dumps({"folder": str(folder), "status": status,
                           "true_peak_ceiling_dbfs": a.true_peak_ceiling_dbfs,
                           "videos": results}, indent=2))
-    if a.out:
-        out = t.approved(a.out, exists=False)
-    else:
+    if out is None:
         base = folder / f"NOTES - QC Gate - {dt.date.today().isoformat()}"
         out = base.with_suffix(".md") if not base.with_suffix(".md").exists() else \
             folder / f"NOTES - QC Gate - {dt.datetime.now().strftime('%Y-%m-%d-%H%M')}.md"
@@ -191,5 +200,31 @@ def main(argv=None) -> int:
     return EXIT_BY_STATUS[status]
 
 
+def why(exc) -> str:
+    """The reason a run could not go on, in one plain line."""
+    if isinstance(exc, FileNotFoundError):
+        return f"cannot find {exc.filename or exc}. Check the name and that its folder exists."
+    if isinstance(exc, FileExistsError):
+        return f"{exc.filename or exc} is already there. Nothing was written over it; choose a new name."
+    if isinstance(exc, PermissionError):
+        return f"Windows will not let this program open {exc.filename or exc}. It may be open in another program."
+    if isinstance(exc, re.error):
+        return f"--match is not a pattern this program can read: {exc}"
+    if isinstance(exc, UnicodeDecodeError):
+        return "a file it was given is not plain text (UTF-8)."
+    if isinstance(exc, json.JSONDecodeError):
+        return f"a file it was given is empty or is not a finished list (JSON): {exc}"
+    return str(exc) or type(exc).__name__
+
+
+def run(argv=None) -> int:
+    """What people start: a wrong folder, name or file ends in one plain sentence, not a wall of code."""
+    try:
+        return main(argv)
+    except (ValueError, OSError, re.error) as exc:
+        print(f"qc-gate stopped: {why(exc)}", file=sys.stderr)
+        return 2
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run())
