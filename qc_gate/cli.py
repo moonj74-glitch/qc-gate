@@ -59,6 +59,9 @@ def assess_result(result: dict, true_peak_ceiling_dbfs=DEFAULT_TRUE_PEAK_CEILING
         incomplete.append("probe_missing")
     elif not streams.get("ok", False):
         failures.append("probe_failed")
+    elif streams.get("streams") and not any(  # a cover picture is not a video
+            s.get("codec_type") == "video" and not s.get("cover") for s in streams["streams"]):
+        failures.append("no_picture")
 
     decode = result.get("decode")
     if decode is None:

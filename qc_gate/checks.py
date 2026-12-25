@@ -12,8 +12,9 @@ VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm"}
 
 
 def _run(cmd: list) -> subprocess.CompletedProcess:
-    """Single execution seam — tests monkeypatch this instead of faking binaries."""
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    """Single execution seam — tests monkeypatch this instead of faking binaries.
+    FFmpeg prints the video's own title, so a character Windows can't read (a curly quote) must not stop the check."""
+    return subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=600)
 
 
 def _seconds(value):
@@ -33,7 +34,8 @@ def probe_streams(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
     data = json.loads(r.stdout or "{}")
     streams = [{"codec_type": s.get("codec_type"), "codec": s.get("codec_name"),
                 "resolution": f"{s.get('width')}x{s.get('height')}" if s.get("width") else None,
-                "duration": s.get("duration")} for s in data.get("streams", [])]
+                "duration": s.get("duration"),
+                "cover": bool((s.get("disposition") or {}).get("attached_pic"))} for s in data.get("streams", [])]
     return {"ok": True, "streams": streams,
             "duration": _seconds(data.get("format", {}).get("duration"))}
 

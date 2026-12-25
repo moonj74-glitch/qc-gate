@@ -9,7 +9,8 @@ videos.
 
 - `PASS` (exit 0): probe and full decode succeeded, integrated loudness and true
   peak were measured, and true peak is at or below the ceiling.
-- `FAIL` (exit 1): probe or decode failed, or true peak is above the ceiling.
+- `FAIL` (exit 1): probe or decode failed, the file has no picture (`no_picture`; a cover image does
+  not count), or true peak is above the ceiling.
 - `INCOMPLETE` (exit 2): a required measurement/check is missing or could not
   complete, including an empty scan. This is not a pass.
 
