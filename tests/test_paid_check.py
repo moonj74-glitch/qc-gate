@@ -69,6 +69,32 @@ def test_a_track_that_cannot_be_measured_does_not_hide_a_fault_in_the_other(tmp_
     assert judge(tmp_path, silent_ok=True) == ("FAIL", ["sound_where_silence_was_expected", "loudness_measurement_incomplete"])
 
 
+def test_silence_is_not_believed_when_the_tracks_cannot_be_counted(tmp_path, monkeypatch):
+    answer(monkeypatch, [("-70.0", "-inf")])
+    real, asked = checks._run, []
+
+    def run(cmd):  # the first look at the streams works, the one before the measuring does not
+        if "ffprobe" in cmd[0]:
+            asked.append(cmd)
+            if len(asked) > 1:
+                return subprocess.CompletedProcess(cmd, 1, "", "in use")
+        return real(cmd)
+    monkeypatch.setattr(checks, "_run", run)
+    assert judge(tmp_path, silent_ok=True)[0] == "INCOMPLETE"
+
+
+def test_a_track_that_takes_too_long_does_not_hide_a_fault_in_the_other(tmp_path, monkeypatch):
+    answer(monkeypatch, [("-9.0", "-0.2"), ("-16.0", "-3.0")])
+    real = checks._run
+
+    def run(cmd):
+        if "[0:a:1]" in " ".join(cmd):
+            raise subprocess.TimeoutExpired(cmd, 5)
+        return real(cmd)
+    monkeypatch.setattr(checks, "_run", run)
+    assert judge(tmp_path) == ("FAIL", ["true_peak_over_ceiling", "loudness_measurement_incomplete"])
+
+
 @pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="FFmpeg is not on this machine's path")
 def test_real_ffmpeg_two_tracks(tmp_path, monkeypatch):
     video, real = tmp_path / "two.mkv", checks._run

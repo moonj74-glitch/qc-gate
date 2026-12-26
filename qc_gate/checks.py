@@ -56,7 +56,10 @@ def loudness(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
         seen = {}
     count = sum(s["codec_type"] == "audio" for s in seen.get("streams", []))
     if count < 2:
-        return {**_loudness_of(video, ffbin, "ebur128=peak=true"), "tracks": count}
+        one = _loudness_of(video, ffbin, "ebur128=peak=true")
+        if not seen.get("ok"):  # how many tracks there are is not known, so this one is not the whole answer
+            one.update(ok=False, silent=False)
+        return {**one, "tracks": count}
     tracks = [_loudness_of(video, ffbin, f"[0:a:{n}]ebur128=peak=true") for n in range(count)]
     sounding = [one for one in tracks if not (one["silent"] and one["ok"])]
     if not sounding:
@@ -70,14 +73,18 @@ def loudness(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
 
 
 def _loudness_of(video: Path, ffbin, graph: str) -> dict:
-    r = _run([str(Path(ffbin) / "ffmpeg.exe"), "-hide_banner", "-nostats", "-nostdin", "-i", str(video),
-              "-filter_complex", graph, "-f", "null", "-"])
+    try:
+        r = _run([str(Path(ffbin) / "ffmpeg.exe"), "-hide_banner", "-nostats", "-nostdin", "-i", str(video),
+                  "-filter_complex", graph, "-f", "null", "-"])
+    except subprocess.TimeoutExpired as exc:  # the other tracks still count
+        r = subprocess.CompletedProcess(exc.cmd, -1, "", f"stopped after {exc.timeout} seconds")
     text = r.stderr
     m = _LUFS.findall(text)
     p = _TP.findall(text)
-    silent = r.returncode == 0 and bool(p) and p[-1] == "-inf"  # measured: every sample is zero
+    ok = r.returncode == 0 and bool(m) and bool(p)
+    silent = ok and p[-1] == "-inf"  # measured: every sample is zero
     lufs = float(m[-1]) if m and "inf" not in m[-1] else None
-    return {"ok": r.returncode == 0 and bool(m) and bool(p),
+    return {"ok": ok,
             "returncode": r.returncode,
             "silent": silent,
             "integrated_lufs": lufs,

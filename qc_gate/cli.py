@@ -164,7 +164,7 @@ def main(argv=None) -> int:
     import re as _re
     try:
         pattern = _re.compile(a.match, _re.I) if a.match else None
-    except _re.error as exc:
+    except (_re.error, OverflowError) as exc:
         raise ValueError(f"--match is not a pattern this program can read ({exc}): {a.match}. To find a word, write only the word.")
     folder = t.approved(a.folder, exists=True, folder=True)
     out = t.approved(a.out, exists=False) if a.out else None  # before the work, so a taken name is told at once
