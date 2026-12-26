@@ -50,6 +50,18 @@ def test_a_second_track_that_cannot_be_measured_is_never_a_pass(tmp_path, monkey
     assert judge(tmp_path, silent_ok=True)[0] == "INCOMPLETE"
 
 
+def test_one_track_whose_measurement_failed_is_never_silent(tmp_path, monkeypatch):
+    answer(monkeypatch, [("-70.0", "-inf", 1)])
+    assert judge(tmp_path, silent_ok=True)[0] == "INCOMPLETE"
+
+
+def test_loudness_is_still_measured_when_the_streams_cannot_be_read(tmp_path, monkeypatch):
+    answer(monkeypatch, [("-9.0", "-0.2")])
+    real = checks._run
+    monkeypatch.setattr(checks, "_run", lambda cmd: subprocess.CompletedProcess(cmd, 0, "{cut", "") if "ffprobe" in cmd[0] else real(cmd))
+    assert judge(tmp_path)[0] == "FAIL"
+
+
 def test_a_track_that_cannot_be_measured_does_not_hide_a_fault_in_the_other(tmp_path, monkeypatch):
     answer(monkeypatch, [("-9.0", "-0.2"), ("nothing", "nothing")])
     assert judge(tmp_path) == ("FAIL", ["true_peak_over_ceiling", "loudness_measurement_incomplete"])

@@ -50,7 +50,10 @@ def loudness(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
 
     FFmpeg alone would measure only the first track. The file counts as silent only when all are silent,
     and the loudest numbers are the file's numbers. A track that cannot be measured is never silent, and keeps `ok` false."""
-    seen = probe_streams(video, ffbin)
+    try:
+        seen = probe_streams(video, ffbin)
+    except Exception:  # the stream check reports it; what can be measured still is
+        seen = {}
     count = sum(s["codec_type"] == "audio" for s in seen.get("streams", []))
     if count < 2:
         return {**_loudness_of(video, ffbin, "ebur128=peak=true"), "tracks": count}
@@ -72,7 +75,7 @@ def _loudness_of(video: Path, ffbin, graph: str) -> dict:
     text = r.stderr
     m = _LUFS.findall(text)
     p = _TP.findall(text)
-    silent = bool(p) and p[-1] == "-inf"  # measured: every sample is zero
+    silent = r.returncode == 0 and bool(p) and p[-1] == "-inf"  # measured: every sample is zero
     lufs = float(m[-1]) if m and "inf" not in m[-1] else None
     return {"ok": r.returncode == 0 and bool(m) and bool(p),
             "returncode": r.returncode,
