@@ -49,19 +49,18 @@ def loudness(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
     """Integrated loudness (EBU R128) + true peak of every sound track. Returns numbers, never verdicts.
 
     FFmpeg alone would measure only the first track. The file counts as silent only when all are silent,
-    and the loudest numbers are the file's numbers. A track that cannot be measured leaves no peak."""
+    and the loudest numbers are the file's numbers. A track that cannot be measured is never silent, and keeps `ok` false."""
     seen = probe_streams(video, ffbin)
     count = sum(s["codec_type"] == "audio" for s in seen.get("streams", []))
     if count < 2:
         return {**_loudness_of(video, ffbin, "ebur128=peak=true"), "tracks": count}
     tracks = [_loudness_of(video, ffbin, f"[0:a:{n}]ebur128=peak=true") for n in range(count)]
-    sounding = [one for one in tracks if not one["silent"]]
+    sounding = [one for one in tracks if not (one["silent"] and one["ok"])]
     if not sounding:
         return {**tracks[0], "ok": all(one["ok"] for one in tracks), "tracks": count}
 
     def loudest(key):
-        values = [one[key] for one in sounding]
-        return None if None in values else max(values)
+        return max((one[key] for one in sounding if one[key] is not None), default=None)
     broken = next((one for one in tracks if one["returncode"] != 0), None)
     return {**(broken or tracks[0]), "ok": all(one["ok"] for one in tracks), "silent": False, "tracks": count,
             "integrated_lufs": loudest("integrated_lufs"), "true_peak_dbfs": loudest("true_peak_dbfs")}

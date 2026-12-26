@@ -22,7 +22,7 @@ def answer(monkeypatch, tracks):
         if "ebur128" not in text:
             return subprocess.CompletedProcess(cmd, 0, "", "")
         n = next((i for i in range(len(tracks)) if f"0:a:{i}]" in text), 0)
-        return subprocess.CompletedProcess(cmd, 0, "", f"    I: {tracks[n][0]} LUFS\n  Peak: {tracks[n][1]} dBFS\n")
+        return subprocess.CompletedProcess(cmd, *tracks[n][2:] or [0], "", f"    I: {tracks[n][0]} LUFS\n  Peak: {tracks[n][1]} dBFS\n")
     monkeypatch.setattr(checks, "_run", run)
 
 
@@ -46,6 +46,15 @@ def test_a_second_track_that_cannot_be_measured_is_never_a_pass(tmp_path, monkey
     assert judge(tmp_path)[0] == "INCOMPLETE"
     answer(monkeypatch, [("-70.0", "-inf"), ("nothing", "nothing")])
     assert judge(tmp_path, silent_ok=True)[0] != "PASS"
+    answer(monkeypatch, [("-70.0", "-inf"), ("-70.0", "-inf", 1)])  # it failed, and still printed an empty summary
+    assert judge(tmp_path, silent_ok=True)[0] == "INCOMPLETE"
+
+
+def test_a_track_that_cannot_be_measured_does_not_hide_a_fault_in_the_other(tmp_path, monkeypatch):
+    answer(monkeypatch, [("-9.0", "-0.2"), ("nothing", "nothing")])
+    assert judge(tmp_path) == ("FAIL", ["true_peak_over_ceiling", "loudness_measurement_incomplete"])
+    answer(monkeypatch, [("nothing", "nothing"), ("-16.0", "-3.0")])
+    assert judge(tmp_path, silent_ok=True) == ("FAIL", ["sound_where_silence_was_expected", "loudness_measurement_incomplete"])
 
 
 @pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="FFmpeg is not on this machine's path")
