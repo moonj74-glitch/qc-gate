@@ -14,7 +14,8 @@ VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm"}
 def _run(cmd: list) -> subprocess.CompletedProcess:
     """Single execution seam — tests monkeypatch this instead of faking binaries.
     FFmpeg prints the video's own title, so a character Windows can't read (a curly quote) must not stop the check."""
-    return subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=600)
+    return subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=600,
+                          stdin=subprocess.DEVNULL)  # a key pressed in the window must not end a measurement early
 
 
 def _seconds(value):
@@ -45,9 +46,30 @@ _TP = re.compile(r"Peak:\s*(-?(?:\d+(?:\.\d+)?|inf))\s*dBFS")  # "-inf" is digit
 
 
 def loudness(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
-    """Integrated loudness (EBU R128) + true peak. Returns numbers, never verdicts."""
-    r = _run([str(Path(ffbin) / "ffmpeg.exe"), "-hide_banner", "-nostats", "-i", str(video),
-              "-filter_complex", "ebur128=peak=true", "-f", "null", "-"])
+    """Integrated loudness (EBU R128) + true peak of every sound track. Returns numbers, never verdicts.
+
+    FFmpeg alone would measure only the first track. The file counts as silent only when all are silent,
+    and the loudest numbers are the file's numbers. A track that cannot be measured leaves no peak."""
+    seen = probe_streams(video, ffbin)
+    count = sum(s["codec_type"] == "audio" for s in seen.get("streams", []))
+    if count < 2:
+        return {**_loudness_of(video, ffbin, "ebur128=peak=true"), "tracks": count}
+    tracks = [_loudness_of(video, ffbin, f"[0:a:{n}]ebur128=peak=true") for n in range(count)]
+    sounding = [one for one in tracks if not one["silent"]]
+    if not sounding:
+        return {**tracks[0], "ok": all(one["ok"] for one in tracks), "tracks": count}
+
+    def loudest(key):
+        values = [one[key] for one in sounding]
+        return None if None in values else max(values)
+    broken = next((one for one in tracks if one["returncode"] != 0), None)
+    return {**(broken or tracks[0]), "ok": all(one["ok"] for one in tracks), "silent": False, "tracks": count,
+            "integrated_lufs": loudest("integrated_lufs"), "true_peak_dbfs": loudest("true_peak_dbfs")}
+
+
+def _loudness_of(video: Path, ffbin, graph: str) -> dict:
+    r = _run([str(Path(ffbin) / "ffmpeg.exe"), "-hide_banner", "-nostats", "-nostdin", "-i", str(video),
+              "-filter_complex", graph, "-f", "null", "-"])
     text = r.stderr
     m = _LUFS.findall(text)
     p = _TP.findall(text)

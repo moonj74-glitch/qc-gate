@@ -158,12 +158,18 @@ def main(argv=None) -> int:
     s.add_argument("--silent-ok", action="store_true",
                    help="these videos are meant to have no sound: silence passes, and any sound FAILS")
     a = p.parse_args(argv)
+    if hasattr(sys.stdout, "reconfigure"):  # a letter this window cannot show must not stop a finished check
+        sys.stdout.reconfigure(errors="backslashreplace")
 
     import re as _re
+    try:
+        pattern = _re.compile(a.match, _re.I) if a.match else None
+    except _re.error as exc:
+        raise ValueError(f"--match is not a pattern this program can read ({exc}): {a.match}. To find a word, write only the word.")
     folder = t.approved(a.folder, exists=True, folder=True)
     out = t.approved(a.out, exists=False) if a.out else None  # before the work, so a taken name is told at once
     videos = sorted(p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in VIDEO_EXTS
-                    and (not a.match or _re.search(a.match, p.name, _re.I)))
+                    and (pattern is None or pattern.search(p.name)))
     results = []
     for video in videos:
         try:
@@ -180,9 +186,9 @@ def main(argv=None) -> int:
                           "true_peak_ceiling_dbfs": a.true_peak_ceiling_dbfs,
                           "videos": results}, indent=2))
     if not out:
-        base = folder / f"NOTES - QC Gate - {dt.date.today().isoformat()}"
-        out = base.with_suffix(".md") if not base.with_suffix(".md").exists() else \
-            folder / f"NOTES - QC Gate - {dt.datetime.now().strftime('%Y-%m-%d-%H%M')}.md"
+        minute = dt.datetime.now().strftime('%Y-%m-%d-%H%M')
+        names = [dt.date.today().isoformat(), minute] + [f"{minute}-{n}" for n in range(2, 1000)]
+        out = next(q for q in (folder / f"NOTES - QC Gate - {n}.md" for n in names) if not q.exists())
         out = t.approved(str(out), exists=False)
     with out.open("x", encoding="utf-8") as f:  # "x": never over a file made meanwhile
         f.write(note_text(results, a.true_peak_ceiling_dbfs, a.silent_ok))

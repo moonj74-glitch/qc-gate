@@ -17,6 +17,7 @@ videos.
 A video with no soundtrack, or a soundtrack that is silent all the way through, is
 `INCOMPLETE` and the note says which. If the videos are meant to have no sound, add
 `--silent-ok`: silence then passes, and any sound is a `FAIL`.
+Every sound track in the file is measured, not only the first. The loudest numbers count.
 
 The default true-peak ceiling is **-1.0 dBFS**. It must be a finite number: "nan" or "inf" is refused (exit 2), because either would let every true peak pass.
 The ceiling is explicit:
