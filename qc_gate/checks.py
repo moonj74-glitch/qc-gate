@@ -37,6 +37,8 @@ def probe_streams(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
                 "resolution": f"{s.get('width')}x{s.get('height')}" if s.get("width") else None,
                 "duration": s.get("duration"),
                 "cover": bool((s.get("disposition") or {}).get("attached_pic"))} for s in data.get("streams", [])]
+    if not streams:
+        return {"ok": False, "error": "No streams reported by ffprobe"}
     return {"ok": True, "streams": streams,
             "duration": _seconds(data.get("format", {}).get("duration"))}
 
@@ -84,6 +86,8 @@ def _loudness_of(video: Path, ffbin, graph: str) -> dict:
     ok = r.returncode == 0 and bool(m) and bool(p)
     silent = ok and p[-1] == "-inf"  # measured: every sample is zero
     lufs = float(m[-1]) if m and "inf" not in m[-1] else None
+    if ok and not silent and (lufs is None or "inf" in p[-1]):
+        ok = False
     return {"ok": ok,
             "returncode": r.returncode,
             "silent": silent,
@@ -98,7 +102,7 @@ def decode_errors(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
     ffmpeg still exits 0 after concealing corrupt frames ("error while decoding MB",
     "corrupt decoded frame"), so any error-level line also fails the decode."""
     r = _run([str(Path(ffbin) / "ffmpeg.exe"), "-hide_banner", "-loglevel", "error", "-xerror",
-              "-nostdin", "-i", str(video), "-f", "null", "-"])
+              "-nostdin", "-i", str(video), "-map", "0:v?", "-map", "0:a?", "-f", "null", "-"])
     errs = [l for l in r.stderr.splitlines() if l.strip()]
     return {"ok": r.returncode == 0 and not errs, "returncode": r.returncode,
             "errors": errs[:10], "error_count": len(errs)}

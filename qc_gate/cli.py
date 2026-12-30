@@ -181,10 +181,6 @@ def main(argv=None) -> int:
             result, a.true_peak_ceiling_dbfs, a.silent_ok)
         results.append(result)
     status = overall_status(results)
-    if a.json:
-        print(json.dumps({"folder": str(folder), "status": status,
-                          "true_peak_ceiling_dbfs": a.true_peak_ceiling_dbfs,
-                          "videos": results}, indent=2))
     if not out:
         minute = dt.datetime.now().strftime('%Y-%m-%d-%H%M')
         names = [dt.date.today().isoformat(), minute] + [f"{minute}-{n}" for n in range(2, 1000)]
@@ -192,7 +188,11 @@ def main(argv=None) -> int:
         out = t.approved(str(out), exists=False)
     with out.open("x", encoding="utf-8") as f:  # "x": never over a file made meanwhile
         f.write(note_text(results, a.true_peak_ceiling_dbfs, a.silent_ok))
-    if not a.json:
+    if a.json:
+        print(json.dumps({"folder": str(folder), "status": status,
+                          "true_peak_ceiling_dbfs": a.true_peak_ceiling_dbfs,
+                          "videos": results}, indent=2))
+    else:
         print(f"{status}: checked {len(results)} video(s); wrote {out}")
     return EXIT_BY_STATUS[status]
 
