@@ -146,27 +146,40 @@ def _levels(path: Path, track: int, ffbin, band: str = "", floor: float = FLOOR)
     return levels
 
 
-def compare_master(video: Path, master: Path, ffbin=DEFAULT_FFBIN) -> dict:
-    """Is the whole master song in the video? Lines the two up by how loud they are over time.
-    Returns where the song starts in the video, how alike they are (1.0 is the same) as a whole and in the band that
-    fits worst, how far the balance of bass, middle and high differs in dB, and which parts are missing."""
-    song = _levels(master, 0, ffbin)
-    track = main_track(probe_streams(video, ffbin).get("streams", []))
-    heard = _levels(video, track, ffbin)
+def _details(levels: list, near: int = 10) -> list:
+    """Each loudness minus the average from one second before to one second after: the notes and beats, without the
+    verses and fades that different songs can share."""
+    total, last = list(accumulate(levels, initial=0.0)), len(levels)
+    edges = ((max(0, n - near), min(last, n + near + 1)) for n in range(last))
+    return [v - (total[hi] - total[lo]) / (hi - lo) for v, (lo, hi) in zip(levels, edges)]
+
+
+def _line_up(song: list, heard: list) -> tuple:
+    """How alike the two are at their best, and at which step of the video the song starts there."""
     sums = [list(accumulate(v, initial=0.0)) for v in (song, [x * x for x in song], heard, [x * x for x in heard])]
 
-    def together(shift):  # the steps of the song that fall inside the video at this shift
-        return max(0, -shift), min(len(song), len(heard) - shift)
-
     def alike(shift):  # correlation over the shared part only, so silence or credits around the song do not count
-        lo, hi = together(shift)
+        lo, hi = max(0, -shift), min(len(song), len(heard) - shift)
         n = hi - lo
         x, xx, y, yy = (v[hi + d] - v[lo + d] for v, d in zip(sums, (0, 0, shift, shift)))
         spread = (xx - x * x / n) * (yy - y * y / n)
         return (sum(map(mul, song[lo:hi], heard[lo + shift:hi + shift])) - x * y / n) / math.sqrt(spread) if spread > 1e-6 else 0.0
     half = max(1, min(len(song), len(heard)) // 2)  # a short stretch can look like anything
-    shift = max(range(half - len(song), len(heard) - half + 1), key=alike)
-    lo, hi = together(shift)
+    return max((alike(n), n) for n in range(half - len(song), len(heard) - half + 1))
+
+
+def compare_master(video: Path, master: Path, ffbin=DEFAULT_FFBIN) -> dict:
+    """Is the whole master song in the video? Lines the two up by how loud they are over time.
+    Returns where the song starts in the video, how alike they are (1.0 is the same) as a whole and in the details
+    of the band that fits worst, how far the balance of bass, middle and high differs in dB, and which parts are missing."""
+    song = _levels(master, 0, ffbin)
+    track = main_track(probe_streams(video, ffbin).get("streams", []))
+    tries = []
+    for later in ("", f"atrim=start={STEP / 2},"):  # the song can start between two steps of the video
+        heard = _levels(video, track, ffbin, later)
+        tries.append((*_line_up(song, heard), later, heard))
+    _, shift, later, heard = max(tries)
+    lo, hi = max(0, -shift), min(len(song), len(heard) - shift)
     x, y = song[lo:hi], heard[lo + shift:hi + shift]
     louder = sorted(w - v for v, w in zip(x, y))[len(x) // 2]  # the video may be mixed louder or softer
     audible = max(song) - 40  # the last of a fade is not missed
@@ -179,11 +192,12 @@ def compare_master(video: Path, master: Path, ffbin=DEFAULT_FFBIN) -> dict:
         except (TypeError, StatisticsError):  # nothing left, or one steady level: there is no shape to compare
             return 0.0, None
     same, _ = shape(song, heard)
-    bands = []  # two different songs can get louder and softer together; not in the bass, the middle and the high as well
+    bands = []  # two different songs can have one shape, and even one fade; not every beat in bass, middle and high
     for band in BANDS:
-        a, b = (_levels(path, n, ffbin, band, -80.0) for path, n in ((master, 0), (video, track)))
+        a, b = (_levels(path, n, ffbin, band, -80.0) for path, n, band in
+                ((master, 0, band), (video, track, later + band)))
         if max(a) > -70 or max(b) > -70:  # a band that is empty in both says nothing
-            bands.append(shape(a, b))
+            bands.append((shape(_details(a), _details(b))[0], shape(a, b)[1]))
     gains = [g for _, g in bands if g is not None]
     missing, start = [], None
     for n, g in enumerate(gone + [False]):
@@ -193,7 +207,7 @@ def compare_master(video: Path, master: Path, ffbin=DEFAULT_FFBIN) -> dict:
             if n - start >= 5:  # half a second
                 missing.append([round(start * STEP, 1), round(n * STEP, 1)])
             start = None
-    return {"master": Path(master).name, "starts_at": round(shift * STEP, 1), "alike": round(same, 3),
+    return {"master": Path(master).name, "starts_at": round(shift * STEP + bool(later) * STEP / 2, 2), "alike": round(same, 3),
             "worst_band": round(min((x for x, _ in bands), default=0.0), 3),
             "balance_db": round(max(gains, default=0.0) - min(gains, default=0.0), 1), "missing": missing}
 

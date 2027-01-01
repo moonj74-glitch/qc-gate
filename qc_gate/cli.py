@@ -26,9 +26,9 @@ DEFAULT_TRUE_PEAK_CEILING_DBFS = -1.0
 # shortcut: a song cut off by less than this still passes, use --master when that matters.
 DEFAULT_QUIET_END_SECONDS = 10.0  # or a quarter of the video, whichever is shorter
 DEFAULT_BLACK_SECONDS = 5.0
-# Measured 2027-01-01 on finished videos. With their own song: 0.97 to 1.0 as a whole, 0.95 or more in the worst band, balance
-# within 0.2 dB. With another song (21 pairs): at most 0.90 as a whole and 0.80 in the worst band.
-SAME_SONG, SAME_BAND, SAME_BALANCE_DB = 0.93, 0.87, 10.0  # balance: room for another mastering, not for another instrument
+# Measured 2027-01-01. 13 pairs of a finished video and its own song: 0.98 to 1.0 as a whole, details 0.87 or more in the worst
+# band, balance within 0.1 dB. 21 pairs with another song: at most 0.90 and 0.06. Made-up even songs with one fade: 1.0 and 0.31.
+SAME_SONG, SAME_BAND, SAME_BALANCE_DB = 0.93, 0.5, 10.0  # balance: room for another mastering, not for another instrument
 EXIT_BY_STATUS = {"PASS": 0, "FAIL": 1, "INCOMPLETE": 2}
 
 

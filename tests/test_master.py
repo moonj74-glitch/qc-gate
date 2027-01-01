@@ -40,7 +40,7 @@ def judge(v, m):
 
 
 @pytest.mark.parametrize("sound, seconds, starts", [
-    ("anull", 40, 0), ("volume=-9dB", 40, 0), ("adelay=5000,apad=pad_dur=6", 51, 5)])
+    ("anull", 40, 0), ("volume=-9dB", 40, 0), ("adelay=5000,apad=pad_dur=6", 51, 5), ("adelay=2050", 43, 2)])
 def test_the_whole_song_passes(tmp_path, sound, seconds, starts):
     """Also when it is softer, or has an opening and a silent last page around it."""
     m = song(tmp_path / "m.wav")
@@ -89,6 +89,29 @@ def test_another_sound_with_the_same_loudness_is_not_the_song(tmp_path, other):
     v = video(tmp_path / "v.mp4", tone(tmp_path / "a.wav", 200), seconds=24)
     assert judge(v, tmp_path / "a.wav")[0] == ("PASS", [])
     assert judge(v, tone(tmp_path / "b.wav", other))[0] == ("INCOMPLETE", ["not_the_same_recording_as_the_master"])
+
+
+def even(path, seed, rate=8000, seconds=40):
+    """A song that stays evenly loud and fades out over the last ten seconds."""
+    r, out = random.Random(seed), bytearray()
+    for k in range(seconds * 3):
+        tones = [(r.choice(c), r.uniform(0.7, 1)) for c in ((70, 90, 110), (330, 440, 700), (2500, 3200))]
+        for n in range(k * rate // 3, (k + 1) * rate // 3):
+            fade = min(1, (seconds - n / rate) / 10)
+            out += struct.pack("<h", int(8000 * fade * sum(v * math.sin(2 * math.pi * h * n / rate) for h, v in tones)))
+    with wave.open(str(path), "wb") as w:
+        w.setparams((1, 2, rate, 0, "NONE", ""))
+        w.writeframes(bytes(out))
+    return path
+
+
+def test_another_even_song_with_the_same_fade_is_not_the_song(tmp_path):
+    """Found by Claude Fable, 2027-01-01: only the fade counted, so the wrong song came out as the same."""
+    a, b = even(tmp_path / "a.wav", 1), even(tmp_path / "b.wav", 2)
+    v = video(tmp_path / "v.mp4", a)
+    assert judge(v, a)[0] == ("PASS", [])
+    verdict, found, _ = judge(v, b)
+    assert found["alike"] > 0.93 and verdict == ("INCOMPLETE", ["not_the_same_recording_as_the_master"])
 
 
 def test_a_warmer_master_is_still_the_same_song(tmp_path):
