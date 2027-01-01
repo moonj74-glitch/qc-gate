@@ -39,6 +39,19 @@ def test_an_all_black_video_fails(tmp_path, ending):
     assert judge(v, black_ok=99)[0] == "FAIL"
 
 
+@pytest.mark.parametrize("words", ["60:3", "3:3"])
+def test_words_on_black_are_a_picture(tmp_path, words):
+    """A lyric or credit line covers less than 2 percent of the screen (found by Claude Fable, 2027-01-01)."""
+    w, h = words.split(":")
+    v = make(tmp_path / "a.mp4", f"color=black:s=320x180:r=10:d=12,drawbox=x=100:y=90:w={w}:h={h}:c=white:t=fill", TONE.format(12))
+    assert judge(v) == ("PASS", [])
+
+
+def test_black_with_grain_is_still_black(tmp_path):
+    v = make(tmp_path / "a.mp4", "color=black:s=320x180:r=10:d=12,noise=alls=8:allf=t", TONE.format(12))
+    assert judge(v) == ("FAIL", ["picture_all_black"])
+
+
 def test_a_picture_that_goes_black_is_not_a_pass(tmp_path):
     v = make(tmp_path / "a.mp4", PICTURE + ",drawbox=t=fill:c=black:enable='gte(t,4)'", TONE.format(12))
     assert judge(v) == ("INCOMPLETE", ["long_black_picture"])

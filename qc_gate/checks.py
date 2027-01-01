@@ -106,7 +106,8 @@ def coverage(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
     pictures = [s for s in streams if s["codec_type"] == "video"]
     shown = next((n for n, s in enumerate(pictures) if not s["cover"]), None)
     if shown is not None:
-        length, text = _watch(video, ffbin, f"[0:v:{shown}]scale=320:-2,blackdetect=d=0.5:pix_th=0.10")
+        # pic_th: words on black cover under 2 percent of the screen, and they are a picture; a stray pixel of grain is not
+        length, text = _watch(video, ffbin, f"[0:v:{shown}]scale=320:-2,blackdetect=d=0.5:pix_th=0.10:pic_th=0.9999")
         black = [(float(a), float(b)) for a, b in _BLACK.findall(text)]
         start, end = max(black, key=lambda x: x[1] - x[0], default=(0.0, 0.0))
         result.update(picture_seconds=length, black_seconds=round(sum(b - a for a, b in black), 2),
