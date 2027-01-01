@@ -25,7 +25,21 @@ Two things need a person's look, so they are `INCOMPLETE` and the note gives the
 picture (`sound_ends_early`: more than 10 seconds, or a quarter of a short video) and one long black stretch
 (`long_black_picture`: more than 5 seconds). If it is meant to be so, run it again with `--quiet-end-seconds 20` or
 `--black-seconds 20`. The note always says where the sound stops and where the picture ends. What this does not catch: a
-song cut off by a few seconds, a frozen picture, or silence in the middle.
+frozen picture, and, without `--master`, a song cut off by a few seconds or silence in the middle.
+
+## Is the whole song there?
+
+Name the finished song and every video in the folder is compared with it. Check one song at a time:
+
+```
+py -m qc_gate scan --folder C:\...\renders --match "Hold On" --master "C:\...\Hold On.wav"
+```
+
+The note says where the song starts in the video, or which part of it is missing (`part_of_the_song_is_missing`, a `FAIL`).
+An opening, credits or an outro around the song do no harm, nor does a softer or louder mix. Another recording or an edited
+version is `INCOMPLETE` (`not_the_same_recording_as_the_master`): use the version that belongs in the video. It compares
+loudness over time, ten times a second. It does not notice gaps under half a second, the last quiet end of a fade, wrong
+words, bad sound, or lips that are out of step.
 
 The default true-peak ceiling is **-1.0 dBFS**. It must be a finite number: "nan" or "inf" is refused (exit 2), because either would let every true peak pass.
 The ceiling is explicit:

@@ -23,9 +23,11 @@ from .checks import DEFAULT_FFBIN, VIDEO_EXTS, check_video
 
 DEFAULT_TRUE_PEAK_CEILING_DBFS = -1.0
 # Jason's approved videos hold the last picture for 8 seconds after the song (measured 2027-01-01).
-# shortcut: a song cut off by less than this still passes, compare with the master sound when that matters.
+# shortcut: a song cut off by less than this still passes, use --master when that matters.
 DEFAULT_QUIET_END_SECONDS = 10.0  # or a quarter of the video, whichever is shorter
 DEFAULT_BLACK_SECONDS = 5.0
+# Measured 2027-01-01: five of Jason's songs against their own finished videos gave 0.97 to 1.0, wrong songs at most 0.88.
+SAME_SONG = 0.93
 EXIT_BY_STATUS = {"PASS": 0, "FAIL": 1, "INCOMPLETE": 2}
 
 
@@ -121,6 +123,12 @@ def assess_result(result: dict, true_peak_ceiling_dbfs=DEFAULT_TRUE_PEAK_CEILING
                 incomplete.append("sound_ends_early")
             elif last_sound - picture > 1.0:
                 failures.append("picture_ends_early")
+    song = result.get("song")
+    if song and track == "sound":
+        if song["alike"] < SAME_SONG:
+            incomplete.append("not_the_same_recording_as_the_master")
+        elif song["missing"]:
+            failures.append("part_of_the_song_is_missing")
     if loudness.get("ok") is False and integrated is not None and true_peak is not None:
         incomplete.append("loudness_measurement_incomplete")
     if result.get("check_error"):
@@ -178,6 +186,15 @@ def note_text(results: list[dict], true_peak_ceiling_dbfs=DEFAULT_TRUE_PEAK_CEIL
             where += f"; sound stops at {clock(cover['last_sound'])}, picture ends at {clock(cover['picture_seconds'])}"
         if "long_black_picture" in (reasons or ()):
             where += "; black from {} to {}".format(*map(clock, cover["longest_black"]))
+        song = r.get("song")
+        if song and track == "sound":
+            where += f"; compared with {song['master']}: "
+            if song["alike"] < SAME_SONG:
+                where += f"not the same recording, or too different to judge (likeness {song['alike']:.2f})"
+            elif song["missing"]:
+                where += "missing from the song " + ", ".join(f"{clock(x)} to {clock(y)}" for x, y in song["missing"])
+            else:
+                where += f"the whole song is there, starting at {clock(max(0.0, song['starts_at']))}"
         lines.append(f"- **{qc_status}** {Path(r['file']).name} ({r.get('size_mb', 'n/a')} MB): "
                      f"integrated {lufs}, true peak {peak}, decode {dec}{reason_text}{where}")
     return "\n".join(lines) + "\n"
@@ -202,7 +219,10 @@ def main(argv=None) -> int:
                         "or a quarter of the video if that is shorter)")
     s.add_argument("--black-seconds", type=seconds, default=DEFAULT_BLACK_SECONDS,
                    help=f"how long one black stretch may be (default {DEFAULT_BLACK_SECONDS}); all black always FAILS")
+    s.add_argument("--master", help="the finished song (WAV, MP3, M4A): FAIL when part of it is missing from a video")
     a = p.parse_args(argv)
+    if a.master and a.silent_ok:
+        p.error("--master and --silent-ok do not go together")
     if hasattr(sys.stdout, "reconfigure"):  # a letter this window cannot show must not stop a finished check
         sys.stdout.reconfigure(errors="backslashreplace")
 
@@ -213,12 +233,13 @@ def main(argv=None) -> int:
         raise ValueError(f"--match is not a pattern this program can read ({exc}): {a.match}. To find a word, write only the word.")
     folder = t.approved(a.folder, exists=True, folder=True)
     out = t.approved(a.out, exists=False) if a.out else None  # before the work, so a taken name is told at once
+    master = t.approved(a.master, exists=True) if a.master else None
     videos = sorted(p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in VIDEO_EXTS
                     and (pattern is None or pattern.search(p.name)))
     results = []
     for video in videos:
         try:
-            result = check_video(video)
+            result = check_video(video, **({"master": master} if master else {}))
         except Exception as exc:
             result = {"file": str(video), "size_mb": "n/a",
                       "check_error": f"{type(exc).__name__}: {exc}"}

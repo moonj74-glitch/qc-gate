@@ -5,7 +5,10 @@ import json
 import math
 import re
 import subprocess
+from itertools import accumulate
+from operator import mul
 from pathlib import Path
+from statistics import StatisticsError, correlation
 
 DEFAULT_FFBIN = Path(r"C:\Users\jason\scoop\apps\ffmpeg-shared\current\bin")
 VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm"}
@@ -124,6 +127,62 @@ def coverage(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
     return result
 
 
+STEP = 0.1  # seconds between two loudness readings
+FLOOR = -60.0
+_LEVEL = re.compile(r"RMS_level=(\S+)")
+
+
+def _levels(path: Path, track: int, ffbin) -> list:
+    """How loud one sound track is, ten times a second, in dB. Everything very quiet counts as FLOOR."""
+    r = _run([str(Path(ffbin) / "ffmpeg.exe"), "-hide_banner", "-nostats", "-nostdin", "-v", "error", "-i", str(path),
+              "-filter_complex", f"[0:a:{track}]aresample=8000,aformat=channel_layouts=mono,asetnsamples=n=800,"
+              "astats=metadata=1:reset=1:measure_perchannel=none:measure_overall=RMS_level,"
+              "ametadata=print:key=lavfi.astats.Overall.RMS_level:file=-[out]", "-map", "[out]", "-f", "null", "-"])
+    levels = [max(FLOOR, _seconds(x) or FLOOR) for x in _LEVEL.findall(r.stdout)]
+    if r.returncode != 0 or not levels:
+        raise RuntimeError(f"{Path(path).name} could not be measured: {r.stderr.strip()[-200:]}")
+    return levels
+
+
+def compare_master(video: Path, master: Path, ffbin=DEFAULT_FFBIN) -> dict:
+    """Is the whole master song in the video? Lines the two up by how loud they are over time.
+    Returns where the song starts in the video, how alike they are (1.0 is the same), and which parts are missing."""
+    song = _levels(master, 0, ffbin)
+    heard = _levels(video, main_track(probe_streams(video, ffbin).get("streams", [])), ffbin)
+    sums = [list(accumulate(v, initial=0.0)) for v in (song, [x * x for x in song], heard, [x * x for x in heard])]
+
+    def together(shift):  # the steps of the song that fall inside the video at this shift
+        return max(0, -shift), min(len(song), len(heard) - shift)
+
+    def alike(shift):  # correlation over the shared part only, so silence or credits around the song do not count
+        lo, hi = together(shift)
+        n = hi - lo
+        x, xx, y, yy = (v[hi + d] - v[lo + d] for v, d in zip(sums, (0, 0, shift, shift)))
+        spread = (xx - x * x / n) * (yy - y * y / n)
+        return (sum(map(mul, song[lo:hi], heard[lo + shift:hi + shift])) - x * y / n) / math.sqrt(spread) if spread > 1e-6 else 0.0
+    half = max(1, min(len(song), len(heard)) // 2)  # a short stretch can look like anything
+    shift = max(range(half - len(song), len(heard) - half + 1), key=alike)
+    lo, hi = together(shift)
+    x, y = song[lo:hi], heard[lo + shift:hi + shift]
+    louder = sorted(w - v for v, w in zip(x, y))[len(x) // 2]  # the video may be mixed louder or softer
+    audible = max(song) - 40  # the last of a fade is not missed
+    gone = [v > audible and (not lo <= n < hi or heard[n + shift] < v + louder - 20) for n, v in enumerate(song)]
+    kept = [(v, heard[n + shift]) for n, v in enumerate(song) if lo <= n < hi and not gone[n]]
+    try:
+        same = correlation(*zip(*kept))  # without the missing parts, or a hole would look like another song
+    except (TypeError, StatisticsError):  # nothing left, or one steady level: there is no shape to compare
+        same = 0.0
+    missing, start = [], None
+    for n, g in enumerate(gone + [False]):
+        if g and start is None:
+            start = n
+        elif not g and start is not None:
+            if n - start >= 5:  # half a second
+                missing.append([round(start * STEP, 1), round(n * STEP, 1)])
+            start = None
+    return {"master": Path(master).name, "starts_at": round(shift * STEP, 1), "alike": round(same, 3), "missing": missing}
+
+
 def _loudness_of(video: Path, ffbin, graph: str) -> dict:
     try:
         r = _run([str(Path(ffbin) / "ffmpeg.exe"), "-hide_banner", "-nostats", "-nostdin", "-i", str(video),
@@ -158,10 +217,11 @@ def decode_errors(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
             "errors": errs[:10], "error_count": len(errs)}
 
 
-def check_video(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
+def check_video(video: Path, ffbin=DEFAULT_FFBIN, master: Path | None = None) -> dict:
     result = {"file": str(video), "size_mb": round(Path(video).stat().st_size / 2**20, 1)}
     for name, check in (("streams", probe_streams), ("loudness", loudness), ("decode", decode_errors),
-                        ("coverage", coverage)):
+                        ("coverage", coverage),
+                        *([("song", lambda v, f: compare_master(v, master, f))] if master else [])):
         try:
             result[name] = check(video, ffbin)
         except Exception as exc:  # one check that times out does not throw away the others
