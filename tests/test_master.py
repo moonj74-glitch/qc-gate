@@ -46,7 +46,7 @@ def test_the_whole_song_passes(tmp_path, sound, seconds, starts):
     m = song(tmp_path / "m.wav")
     verdict, found, note = judge(video(tmp_path / "v.mp4", m, sound, seconds), m)
     assert verdict == ("PASS", []) and abs(found["starts_at"] - starts) <= 0.2
-    assert "the whole song is there" in note
+    assert "no part of it is missing" in note and "does not prove" in note
 
 
 @pytest.mark.parametrize("sound, gone", [

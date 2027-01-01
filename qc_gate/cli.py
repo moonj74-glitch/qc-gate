@@ -200,7 +200,8 @@ def note_text(results: list[dict], true_peak_ceiling_dbfs=DEFAULT_TRUE_PEAK_CEIL
             elif song["missing"]:
                 where += "missing from the song " + ", ".join(f"{clock(x)} to {clock(y)}" for x, y in song["missing"])
             else:
-                where += f"the whole song is there, starting at {clock(max(0.0, song['starts_at']))}"
+                where += (f"no part of it is missing, it starts at {clock(max(0.0, song['starts_at']))} "
+                          "(matched by loudness, which does not prove it is the same recording)")
         lines.append(f"- **{qc_status}** {Path(r['file']).name} ({r.get('size_mb', 'n/a')} MB): "
                      f"integrated {lufs}, true peak {peak}, decode {dec}{reason_text}{where}")
     return "\n".join(lines) + "\n"

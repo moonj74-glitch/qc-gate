@@ -36,8 +36,8 @@ py -m qc_gate scan --folder C:\...\renders --match "Hold On" --master "C:\...\Ho
 ```
 
 The note says where the song starts in the video, or which part of it is missing (`part_of_the_song_is_missing`, a `FAIL`).
-An opening, credits or an outro around the song do no harm, nor does a softer or louder mix. Another recording or an edited
-version is `INCOMPLETE` (`not_the_same_recording_as_the_master`): use the version that belongs in the video. It compares
+An opening, credits or an outro around the song do no harm, nor does a softer or louder mix. Another recording or a clearly
+different version should come out as `INCOMPLETE` (`not_the_same_recording_as_the_master`): use the version that belongs in the video. It compares
 loudness over time, ten times a second, as a whole and beat by beat in the bass, the middle and the high sounds. That tells his songs and
 their versions apart; it is not proof of identity. It does not notice gaps under half a second, the last quiet end of a fade,
 a small edit such as one changed word, bad sound, or lips that are out of step.
