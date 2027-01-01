@@ -27,8 +27,9 @@ DEFAULT_TRUE_PEAK_CEILING_DBFS = -1.0
 DEFAULT_QUIET_END_SECONDS = 10.0  # or a quarter of the video, whichever is shorter
 DEFAULT_BLACK_SECONDS = 5.0
 # Measured 2027-01-01 on finished videos. With their own song: 0.97 to 1.0 as a whole, 0.95 or more in the worst band, balance
-# within 0.2 dB. With another song (21 pairs): at most 0.90 as a whole and 0.80 in the worst band.
-SAME_SONG, SAME_BAND, SAME_BALANCE_DB = 0.93, 0.87, 10.0  # balance: room for another mastering, not for another instrument
+# within 0.2 dB. Quick changes: made-up sounds only, 0.91 or more with the same song, 0.48 or less with another that is as even
+# and has the same fade (Claude Fable); measure it on real videos. With another song (21 pairs): at most 0.90 as a whole and 0.80 in the worst band.
+SAME_SONG, SAME_QUICK, SAME_BAND, SAME_BALANCE_DB = 0.93, 0.75, 0.87, 10.0  # balance: room for another mastering, not for another instrument
 EXIT_BY_STATUS = {"PASS": 0, "FAIL": 1, "INCOMPLETE": 2}
 
 
@@ -59,7 +60,7 @@ def clock(at: float) -> str:
 
 
 def same_recording(song: dict) -> bool:
-    return song["alike"] >= SAME_SONG and song["worst_band"] >= SAME_BAND and song["balance_db"] <= SAME_BALANCE_DB
+    return song["alike"] >= SAME_SONG and song["quick"] >= SAME_QUICK and song["worst_band"] >= SAME_BAND and song["balance_db"] <= SAME_BALANCE_DB
 
 
 def soundtrack(result: dict) -> str:
@@ -196,6 +197,7 @@ def note_text(results: list[dict], true_peak_ceiling_dbfs=DEFAULT_TRUE_PEAK_CEIL
             where += f"; compared with {song['master']}: "
             if not same_recording(song):
                 where += (f"not the same recording, or too different to judge (likeness {song['alike']:.2f}, "
+                          f"quick changes {song['quick']:.2f}, "
                           f"worst band {song['worst_band']:.2f}, balance {song['balance_db']:.1f} dB apart)")
             elif song["missing"]:
                 where += "missing from the song " + ", ".join(f"{clock(x)} to {clock(y)}" for x, y in song["missing"])

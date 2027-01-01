@@ -107,3 +107,23 @@ def test_the_two_options_that_contradict_each_other(tmp_path, capsys):
     with pytest.raises(SystemExit):
         main(["scan", "--folder", str(tmp_path), "--master", "x.wav", "--silent-ok"])
     assert "do not go together" in capsys.readouterr().err
+
+
+def even_song(path, seed):
+    """Loud and even for two minutes, then a 10 second fade."""
+    r, out = random.Random(seed), bytearray()
+    for n in range(1200):
+        top = int(9000 * 10 ** ((r.gauss(0, 1) - 5 * max(0, n - 1100) / 10) / 20))
+        out += b"".join(struct.pack("<h", r.randint(-top, top)) for _ in range(800))
+    with wave.open(str(path), "wb") as w:
+        w.setparams((1, 2, 8000, 0, "NONE", ""))
+        w.writeframes(bytes(out))
+    return path
+
+
+def test_two_even_songs_with_the_same_fade_are_not_the_same_song(tmp_path):
+    """The fade alone made them look alike: likeness 0.97, and a PASS (found by Claude Fable, 2027-01-01)."""
+    a, b = even_song(tmp_path / "a.wav", 1), even_song(tmp_path / "b.wav", 2)
+    v = video(tmp_path / "v.mp4", a, "adelay=3050,apad=pad_dur=3", 126)
+    assert judge(v, a)[0] == ("PASS", [])
+    assert judge(v, b)[0] == ("INCOMPLETE", ["not_the_same_recording_as_the_master"])

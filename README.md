@@ -39,7 +39,7 @@ The note says where the song starts in the video, or which part of it is missing
 An opening, credits or an outro around the song do no harm, nor does a softer or louder mix. Another recording or an edited
 version is `INCOMPLETE` (`not_the_same_recording_as_the_master`): use the version that belongs in the video. It compares
 loudness over time, ten times a second, as a whole and in the bass, the middle and the high sounds. That tells his songs and
-their versions apart; it is not proof of identity. It does not notice gaps under half a second, the last quiet end of a fade,
+their versions apart, also when both are even and fade out alike; it is not proof of identity. It does not notice gaps under half a second, the last quiet end of a fade,
 a small edit such as one changed word, bad sound, or lips that are out of step.
 
 The default true-peak ceiling is **-1.0 dBFS**. It must be a finite number: "nan" or "inf" is refused (exit 2), because either would let every true peak pass.

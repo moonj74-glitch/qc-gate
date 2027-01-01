@@ -146,6 +146,15 @@ def _levels(path: Path, track: int, ffbin, band: str = "", floor: float = FLOOR)
     return levels
 
 
+def _quick(levels: list) -> list:
+    """Only the quick changes in loudness: a little smoothed, minus the average of the second before and after.
+    Long fades and quiet verses look alike in many songs; the quick changes do not."""
+    for _ in range(2):  # a video that starts between two readings would look different without this
+        levels = [(a + 2 * b + c) / 4 for a, b, c in zip(levels[:1] + levels, levels, levels[1:] + levels[-1:])]
+    sums, size = list(accumulate(levels, initial=0.0)), len(levels)
+    return [v - (sums[min(size, n + 11)] - sums[max(0, n - 10)]) / (min(size, n + 11) - max(0, n - 10)) for n, v in enumerate(levels)]
+
+
 def compare_master(video: Path, master: Path, ffbin=DEFAULT_FFBIN) -> dict:
     """Is the whole master song in the video? Lines the two up by how loud they are over time.
     Returns where the song starts in the video, how alike they are (1.0 is the same) as a whole and in the band that
@@ -179,6 +188,13 @@ def compare_master(video: Path, master: Path, ffbin=DEFAULT_FFBIN) -> dict:
         except (TypeError, StatisticsError):  # nothing left, or one steady level: there is no shape to compare
             return 0.0, None
     same, _ = shape(song, heard)
+    # Only where both sound: silence before the song, or a hole in it, would spoil the average around it.
+    near = [any(gone[max(0, n - 12):n + 13]) for n in range(len(song))]
+    pairs = [p for p, hole in zip(zip(_quick(x), _quick(y)), near[lo:hi]) if not hole]
+    try:
+        quick = correlation(*zip(*pairs))
+    except (TypeError, StatisticsError):
+        quick = 0.0
     bands = []  # two different songs can get louder and softer together; not in the bass, the middle and the high as well
     for band in BANDS:
         a, b = (_levels(path, n, ffbin, band, -80.0) for path, n in ((master, 0), (video, track)))
@@ -193,7 +209,7 @@ def compare_master(video: Path, master: Path, ffbin=DEFAULT_FFBIN) -> dict:
             if n - start >= 5:  # half a second
                 missing.append([round(start * STEP, 1), round(n * STEP, 1)])
             start = None
-    return {"master": Path(master).name, "starts_at": round(shift * STEP, 1), "alike": round(same, 3),
+    return {"master": Path(master).name, "starts_at": round(shift * STEP, 1), "alike": round(same, 3), "quick": round(quick, 3),
             "worst_band": round(min((x for x, _ in bands), default=0.0), 3),
             "balance_db": round(max(gains, default=0.0) - min(gains, default=0.0), 1), "missing": missing}
 
