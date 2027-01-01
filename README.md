@@ -26,8 +26,9 @@ picture (`sound_ends_early`: more than 10 seconds, or a quarter of a short video
 (`long_black_picture`: more than 5 seconds). If it is meant to be so, run it again with `--quiet-end-seconds 20` or
 `--black-seconds 20`. The note always says where the sound stops and where the picture ends.
 
-Other `INCOMPLETE` reasons ask for review, not automatic rejection. Check a silent stereo side, repeated flat peaks,
-an unusually sharp sample jump, or a single abrupt internal mute of at least half a second on the main soundtrack.
+Other `INCOMPLETE` reasons ask for review, not automatic rejection. Check a stereo side that goes silent, repeated flat peaks,
+an unusually sharp sample jump, or abrupt internal mutes of at least half a second on the main soundtrack.
+Pauses also present in the matching master do not trigger the mute warning.
 Also check a moving picture that holds for three seconds, sideways display metadata (which can be intentional on a phone),
 or conflicting progressive H.264 and constant container frame rates. The drift check compares repeated strong flashes
 with sound/silence transitions, not lips with singing. These are warning signs, not a guarantee that every fault is caught.
@@ -46,7 +47,7 @@ An opening, credits or an outro around the song do no harm, nor does a softer or
 different version should come out as `INCOMPLETE` (`not_the_same_recording_as_the_master`): use the version that belongs in the video. It compares
 loudness over time, ten times a second, as a whole and beat by beat in the bass, the middle and the high sounds. That tells his songs and
 their versions apart; it is not proof of identity. The comparison also checks for opposing changes in sound brightness
-and joins missing notes across rests of up to 0.3 seconds in the master. It can miss isolated gaps under half a second, the last quiet end of a fade,
+and joins missing notes across rests of up to 0.4 seconds in the master. It can miss isolated gaps under half a second, the last quiet end of a fade,
 a small edit such as one changed word, bad sound, or lips that are out of step.
 
 The default true-peak ceiling is **-1.0 dBFS**. It must be a finite number: "nan" or "inf" is refused (exit 2), because either would let every true peak pass.

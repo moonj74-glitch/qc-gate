@@ -114,7 +114,11 @@ def assess_result(result: dict, true_peak_ceiling_dbfs=DEFAULT_TRUE_PEAK_CEILING
         elif true_peak > true_peak_ceiling_dbfs:
             failures.append("true_peak_over_ceiling")
     cover = result.get("coverage") or {}
-    incomplete.extend(cover.get("warnings", []))
+    song = result.get("song")
+    for warning in cover.get("warnings", []):
+        if warning == "possible_audio_dropout" and song and song.get("rests_match") and same_recording(song):
+            continue
+        incomplete.append(warning)
     picture, last_sound = cover.get("picture_seconds"), cover.get("last_sound")
     if picture:
         start, end = cover["longest_black"]
@@ -130,7 +134,6 @@ def assess_result(result: dict, true_peak_ceiling_dbfs=DEFAULT_TRUE_PEAK_CEILING
                 incomplete.append("sound_ends_early")
             elif last_sound - picture > 1.0:
                 failures.append("picture_ends_early")
-    song = result.get("song")
     if song and track == "sound":
         if not same_recording(song):
             incomplete.append("not_the_same_recording_as_the_master")
@@ -188,6 +191,8 @@ def note_text(results: list[dict], true_peak_ceiling_dbfs=DEFAULT_TRUE_PEAK_CEIL
         qc_status = r.get("qc_status")
         reasons = r.get("qc_reasons")
         reason_text = f"; reasons: {', '.join(reasons)}" if reasons else ""
+        if r.get("check_error"):
+            reason_text += "; " + " ".join(r["check_error"].splitlines())
         cover, where = r.get("coverage") or {}, ""
         if track == "sound" and cover.get("picture_seconds") and cover.get("last_sound") is not None:
             where += f"; sound stops at {clock(cover['last_sound'])}, picture ends at {clock(cover['picture_seconds'])}"

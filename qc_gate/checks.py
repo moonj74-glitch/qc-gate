@@ -130,41 +130,52 @@ def _rate_conflict(video, ffbin, index, stream):
 
 def _channel_warnings(text):
     """Look for a dead stereo side, repeated flat peaks or an exceptional sample jump."""
-    channels = re.split(r"\] Channel: \d+", text)[1:]
-    silent = 0
     warnings = set()
-    for channel in channels:
+    # Keep the click measurement continuous, but don't let a louder intro hide later flat peaks.
+    for channel in re.split(r"\] Channel: \d+", text)[1:]:
         stats = dict(re.findall(r"\] ([A-Za-z ]+): (-inf|[-.\d]+)", channel))
-        if stats.get("Peak level dB") == "-inf":
-            silent += 1
-            continue
-        if float(stats.get("Flat factor", 0)) > 15 and float(stats.get("Peak count", 0)) > 100:
-            warnings.add("possible_clipping")
         if float(stats.get("Max difference", 0)) > max(0.25, 50 * float(stats.get("RMS difference", 0))):
             warnings.add("possible_click")
-    if len(channels) == 2 and silent == 1:
-        warnings.add("silent_stereo_channel")
+    windows = re.split(r"\] frame:\s*\d+\s+pts:", text)[1:]
+    if not windows:
+        raise RuntimeError("no channel measurements")
+    dead = 0
+    for window in windows:
+        channels = {}
+        for n, key, value in re.findall(r"lavfi\.astats\.(\d+)\.(\w+)=(\S+)", window):
+            channels.setdefault(n, {})[key] = value
+        if not channels:
+            raise RuntimeError("missing channel measurements")
+        peaks = [c["Peak_level"] for c in channels.values()]
+        dead = dead + 1 if len(peaks) == 2 and peaks.count("-inf") == 1 else 0
+        if dead >= 3 or dead == len(windows):
+            warnings.add("silent_stereo_channel")
+        for c in channels.values():
+            if float(c["Flat_factor"]) > 15 and float(c["Peak_count"]) > 100:
+                warnings.add("possible_clipping")
     return sorted(warnings)
 
 
-def _pulse_drift(cuts, marks):
+def _pulse_offsets(cuts, marks):
     """Only judge repeated strong flash/beep edges, not general lip sync."""
     # The last edge may fall too near the end for silencedetect's half-second window.
     if min(len(cuts), len(marks)) < 6 or abs(len(cuts) - len(marks)) > 1:
-        return False
-    offsets = [float(t) - cut for cut, (_, t) in zip(cuts, marks)]
-    steps = [b - a for a, b in zip(offsets, offsets[1:])]
-    return (abs(offsets[0]) < 0.08 and abs(offsets[-1]) > 0.25
-            and (min(steps) >= -0.02 or max(steps) <= 0.02))
+        return []
+    return [float(t) - cut for cut, (_, t) in zip(cuts, marks)]
 
 
 def coverage(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
     """Where the picture is black, and where the sound a player picks really stops. Numbers, never verdicts."""
-    streams = probe_streams(video, ffbin).get("streams", [])
+    probe = probe_streams(video, ffbin)
+    if not probe["ok"]:
+        raise RuntimeError(probe["error"])
+    streams = probe["streams"]
     warnings, cuts, freezes = [], [], []
     result = {"warnings": warnings}
     pictures = [s for s in streams if s["codec_type"] == "video"]
-    shown = next((n for n, s in enumerate(pictures) if not s["cover"]), None)
+    shown = next((n for n, s in enumerate(pictures) if not s["cover"] and s["default"]), None)
+    if shown is None:
+        shown = next((n for n, s in enumerate(pictures) if not s["cover"]), None)
     if shown is not None:
         # pic_th: words on black cover under 2 percent of the screen, and they are a picture; a stray pixel of grain is not
         length, text = _watch(video, ffbin, f"[0:v:{shown}]scale=320:-2,blackdetect=d=0.5:pix_th=0.10:pic_th=0.9999,"
@@ -182,8 +193,9 @@ def coverage(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
     if any(s["codec_type"] == "audio" for s in streams):
         source = f"[0:a:{main_track(streams)}]"
         length, text = _watch(video, ffbin, source + "aformat=sample_fmts=flt,silencedetect=n=-60dB:d=0.5,"
-                              "astats=measure_perchannel=Peak_level+Flat_factor+Peak_count+Max_difference+RMS_difference:"
-                              "measure_overall=none")
+                              "astats=measure_perchannel=Max_difference+RMS_difference:measure_overall=none,"
+                              "asetnsamples=n=24000:p=0,astats=metadata=1:reset=1:measure_overall=none:"
+                              "measure_perchannel=Peak_level+Flat_factor+Peak_count,ametadata=print")
         warnings.extend(_channel_warnings(text))
         marks = _SILENCE.findall(text)
         last = length
@@ -192,17 +204,26 @@ def coverage(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
                 last = max(0.0, float(at))
                 break
         result.update(sound_seconds=length, last_sound=round(last, 2))
-        if _pulse_drift(cuts, marks):
-            warnings.append("possible_av_drift")
-        elif len(marks) == 2 and 0.1 < float(marks[0][1]) < float(marks[1][1]) < length - 0.1:
+        offsets = _pulse_offsets(cuts, marks)
+        if offsets:
+            steps = [b - a for a, b in zip(offsets, offsets[1:])]
+            if max(map(abs, offsets)) > 0.25 and (min(steps) >= -0.02 or max(steps) <= 0.02):
+                warnings.append("possible_av_drift")
+        elif marks:
             # A hard mute goes from audible to digital silence in a sample or two.
-            _, quiet = _watch(video, ffbin, source + "aformat=sample_fmts=flt,silencedetect=n=-100dB:d=0.5")
-            digital = _SILENCE.findall(quiet)
-            if len(digital) == 2 and all(abs(float(a) - float(b)) < 0.0001
-                                         for (_, a), (_, b) in zip(marks, digital)):
+            def gaps(edges):
+                return [(float(a), float(b)) for (_, a), (_, b) in zip(edges[::2], edges[1::2])
+                        if 0.1 < float(a) < float(b) < length - 0.1]
+            pauses = gaps(marks)
+            if pauses:
+                _, quiet = _watch(video, ffbin, source + "aformat=sample_fmts=flt,silencedetect=n=-100dB:d=0.5")
+                digital = gaps(_SILENCE.findall(quiet))
+                result["mutes"] = [(a, b) for a, b in pauses if any(
+                    abs(a - x) < 0.0001 and abs(b - y) < 0.0001 for x, y in digital)]
+            if result.get("mutes"):
                 warnings.append("possible_audio_dropout")
     # A static title card is not a moving picture that stopped. Exclude black and silent tails.
-    if any(0.1 < t < result.get("last_sound", result["picture_seconds"]) - 3
+    if any(0.1 < t < result.get("last_sound", result["picture_seconds"]) - 0.1
            and not any(a - 0.1 <= t <= b for a, b in black) for t in freezes):
         warnings.append("possible_frozen_picture")
     return result
@@ -261,7 +282,7 @@ def _centroids(path, track, ffbin, trim=""):
     return values
 
 
-def compare_master(video: Path, master: Path, ffbin=DEFAULT_FFBIN) -> dict:
+def compare_master(video: Path, master: Path, ffbin=DEFAULT_FFBIN, mutes=()) -> dict:
     """Is the whole master song in the video? Lines the two up by how loud they are over time.
     Returns where the song starts in the video, how alike they are (1.0 is the same) as a whole and in the details
     of the band that fits worst, how far the balance of bass, middle and high differs in dB, and which parts are missing."""
@@ -297,7 +318,7 @@ def compare_master(video: Path, master: Path, ffbin=DEFAULT_FFBIN) -> dict:
              and i < len(ref) and i + shift < len(mix) and ref[i] and mix[i + shift]]
     # Reject opposing spectral motion even if the amplitude accents match perfectly.
     spectral_conflict = False
-    if len(pairs) >= 10 and abs(median(math.log2(b / a) for a, b in pairs)) > 0.25:
+    if len(pairs) >= 10 and median(abs(math.log2(b / a)) for a, b in pairs) > 0.05:
         try:
             spectral_conflict = correlation(*zip(*pairs)) < -0.5
         except StatisticsError:
@@ -305,7 +326,7 @@ def compare_master(video: Path, master: Path, ffbin=DEFAULT_FFBIN) -> dict:
     # Join missing notes across short rests only when the master itself is quiet there.
     missing_steps = [i for i, g in enumerate(gone) if g]
     for left, right in zip(missing_steps, missing_steps[1:]):
-        if 1 < right - left <= 4 and max(song[left + 1:right]) <= audible:
+        if 1 < right - left <= 5 and max(song[left + 1:right]) <= audible:
             gone[left + 1:right] = [True] * (right - left - 1)
     missing, start = [], None
     for n, g in enumerate(gone + [False]):
@@ -315,7 +336,15 @@ def compare_master(video: Path, master: Path, ffbin=DEFAULT_FFBIN) -> dict:
             if n - start >= 5:  # half a second
                 missing.append([round(start * STEP, 1), round(n * STEP, 1)])
             start = None
-    return {"master": Path(master).name, "starts_at": round(shift * STEP + bool(later) * STEP / 2, 2), "alike": round(same, 3),
+    offset = round(shift * STEP + bool(later) * STEP / 2, 2)
+
+    def rest(a, b):
+        # Only compare complete 100 ms windows inside the video pause.
+        first, end = math.ceil((a - offset) / STEP), math.floor((b - offset) / STEP)
+        return 0 <= first < end <= len(song) and max(song[first:end]) <= audible
+
+    return {"master": Path(master).name, "starts_at": offset, "alike": round(same, 3),
+            "rests_match": bool(mutes) and all(rest(a, b) for a, b in mutes),
             "worst_band": round(min((x for x, _ in bands), default=0.0), 3),
             "balance_db": round(max(gains, default=0.0) - min(gains, default=0.0), 1), "missing": missing,
             "spectral_conflict": spectral_conflict}
@@ -357,9 +386,12 @@ def decode_errors(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
 
 def check_video(video: Path, ffbin=DEFAULT_FFBIN, master: Path | None = None) -> dict:
     result = {"file": str(video), "size_mb": round(Path(video).stat().st_size / 2**20, 1)}
+
+    def song(v, f):
+        return compare_master(v, master, f, result.get("coverage", {}).get("mutes", ()))
+
     for name, check in (("streams", probe_streams), ("loudness", loudness), ("decode", decode_errors),
-                        ("coverage", coverage),
-                        *([("song", lambda v, f: compare_master(v, master, f))] if master else [])):
+                        ("coverage", coverage), *([("song", song)] if master else [])):
         try:
             result[name] = check(video, ffbin)
         except Exception as exc:  # one check that times out does not throw away the others
