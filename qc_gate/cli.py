@@ -96,6 +96,8 @@ def assess_result(result: dict, true_peak_ceiling_dbfs=DEFAULT_TRUE_PEAK_CEILING
         incomplete.append("decode_missing")
     elif not decode.get("ok", False):
         failures.append("decode_failed")
+    elif decode.get("time_slips"):
+        incomplete.append("frame_timing_slip")
 
     loudness = result.get("loudness") or {}
     integrated = loudness.get("integrated_lufs")

@@ -29,7 +29,9 @@ picture (`sound_ends_early`: more than 10 seconds, or a quarter of a short video
 Other `INCOMPLETE` reasons ask for review, not automatic rejection. Check a stereo side that goes silent, repeated flat peaks,
 an unusually sharp sample jump, or abrupt internal mutes of at least half a second on the main soundtrack.
 Pauses also present in the matching master do not trigger the mute warning.
-Also check a moving picture that holds for three seconds, sideways display metadata (which can be intentional on a phone),
+Still pictures and a last picture held for up to 20 seconds while the song ends are allowed. Check a picture that stops earlier and
+never moves again (`possible_frozen_picture`). `frame_timing_slip` means a few frames carry the same time: every frame was read and the
+video plays, but the cut can be exported again for a clean file. Also check sideways display metadata (which can be intentional on a phone),
 or conflicting progressive H.264 and constant container frame rates. The drift check compares repeated strong flashes
 with sound/silence transitions, not lips with singing. These are warning signs, not a guarantee that every fault is caught.
 Without `--master`, a cut ending or a gap can still pass.

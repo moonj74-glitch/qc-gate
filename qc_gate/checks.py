@@ -12,6 +12,7 @@ from pathlib import Path
 from statistics import StatisticsError, correlation, median
 
 DEFAULT_FFBIN = Path(r"C:\Users\jason\scoop\apps\ffmpeg-shared\current\bin")
+STILL_END = 20.0  # seconds; the longest still ending in 28 finished videos was 8
 VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm"}
 
 
@@ -181,7 +182,9 @@ def coverage(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
         length, text = _watch(video, ffbin, f"[0:v:{shown}]scale=320:-2,blackdetect=d=0.5:pix_th=0.10:pic_th=0.9999,"
                               "freezedetect=n=-60dB:d=3,scdet=t=40")
         cuts = [float(x) for x in re.findall(r"lavfi\.scd\.time: ([\d.]+)", text)]
-        freezes = [float(x) for x in re.findall(r"freeze_start: ([\d.]+)", text)]
+        still = re.findall(r"freeze_(start|end): ([\d.]+)", text)
+        # Stills and credits are held on purpose. Only a picture that never moves again can have stopped.
+        freezes = [float(still[-1][1])] if still and still[-1][0] == "start" else []
         if pictures[shown].get("rotation", 0) % 180:
             warnings.append("verify_display_rotation")
         if _rate_conflict(video, ffbin, shown, pictures[shown]):
@@ -222,8 +225,10 @@ def coverage(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
                     abs(a - x) < 0.0001 and abs(b - y) < 0.0001 for x, y in digital)]
             if result.get("mutes"):
                 warnings.append("possible_audio_dropout")
-    # A static title card is not a moving picture that stopped. Exclude black and silent tails.
-    if any(0.1 < t < result.get("last_sound", result["picture_seconds"]) - 0.1
+    # A static title card is not a moving picture that stopped. Exclude black and silent tails,
+    # and a last picture held while the song ends: up to STILL_END seconds, or half of a short clip.
+    end = result.get("last_sound", result.get("picture_seconds", 0))
+    if any(0.1 < t < end - min(STILL_END, end / 2)
            and not any(a - 0.1 <= t <= b for a, b in black) for t in freezes):
         warnings.append("possible_frozen_picture")
     return result
@@ -380,7 +385,10 @@ def decode_errors(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
     r = _run([str(Path(ffbin) / "ffmpeg.exe"), "-hide_banner", "-loglevel", "error", "-xerror",
               "-nostdin", "-i", str(video), "-map", "0:v?", "-map", "0:a?", "-f", "null", "-"])
     errs = [l for l in r.stderr.splitlines() if l.strip()]
-    return {"ok": r.returncode == 0 and not errs, "returncode": r.returncode,
+    # Two frames with one time: every frame was decoded, so the file plays. Say so, and don't call it broken.
+    slips = [l for l in errs if "non monotonically increasing dts to muxer" in l]
+    errs = [l for l in errs if l not in slips]
+    return {"ok": r.returncode == 0 and not errs, "returncode": r.returncode, "time_slips": len(slips),
             "errors": errs[:10], "error_count": len(errs)}
 
 
