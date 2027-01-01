@@ -59,7 +59,8 @@ def clock(at: float) -> str:
 
 
 def same_recording(song: dict) -> bool:
-    return song["alike"] >= SAME_SONG and song["worst_band"] >= SAME_BAND and song["balance_db"] <= SAME_BALANCE_DB
+    return (song["alike"] >= SAME_SONG and song["worst_band"] >= SAME_BAND
+            and song["balance_db"] <= SAME_BALANCE_DB and not song.get("spectral_conflict"))
 
 
 def soundtrack(result: dict) -> str:
@@ -113,6 +114,7 @@ def assess_result(result: dict, true_peak_ceiling_dbfs=DEFAULT_TRUE_PEAK_CEILING
         elif true_peak > true_peak_ceiling_dbfs:
             failures.append("true_peak_over_ceiling")
     cover = result.get("coverage") or {}
+    incomplete.extend(cover.get("warnings", []))
     picture, last_sound = cover.get("picture_seconds"), cover.get("last_sound")
     if picture:
         start, end = cover["longest_black"]

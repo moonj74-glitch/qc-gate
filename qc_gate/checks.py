@@ -5,10 +5,11 @@ import json
 import math
 import re
 import subprocess
+from fractions import Fraction
 from itertools import accumulate
 from operator import mul
 from pathlib import Path
-from statistics import StatisticsError, correlation
+from statistics import StatisticsError, correlation, median
 
 DEFAULT_FFBIN = Path(r"C:\Users\jason\scoop\apps\ffmpeg-shared\current\bin")
 VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm"}
@@ -43,6 +44,13 @@ def probe_streams(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
                 "cover": bool((s.get("disposition") or {}).get("attached_pic"))} for s in data.get("streams", [])]
     if not streams:
         return {"ok": False, "error": "No streams reported by ffprobe"}
+    for stream, raw in zip(streams, data["streams"]):
+        if stream["codec_type"] == "video":
+            stream["rotation"] = next((d["rotation"] for d in raw.get("side_data_list", [])
+                                       if "rotation" in d), 0)
+            stream["fps"] = raw.get("avg_frame_rate")
+            stream["nominal"] = raw.get("r_frame_rate")
+            stream["progressive"] = raw.get("field_order") == "progressive"
     return {"ok": True, "streams": streams,
             "duration": _seconds(data.get("format", {}).get("duration"))}
 
@@ -102,21 +110,81 @@ def _watch(video: Path, ffbin, graph: str):
     return int(seen[-1]) / 1e6, r.stderr
 
 
+def _rate_conflict(video, ffbin, index, stream):
+    """Compare progressive constant-rate timestamps with the H.264 sequence header."""
+    rate = stream.get("fps")
+    if (stream.get("codec") != "h264" or not stream.get("progressive")
+            or not rate or rate == "0/0" or rate != stream.get("nominal")):
+        return False
+    r = _run([str(Path(ffbin) / "ffmpeg.exe"), "-hide_banner", "-nostdin", "-i", str(video),
+              "-map", f"0:v:{index}", "-c:v", "copy", "-frames:v", "1",
+              "-bsf:v", "trace_headers", "-f", "null", "-"])
+    if r.returncode:
+        raise RuntimeError("could not inspect H.264 timing")
+    fields = dict(re.findall(r"\b(time_scale|num_units_in_tick)\s+[01]+ = (\d+)", r.stderr))
+    if not all(int(fields.get(k, 0)) for k in ("time_scale", "num_units_in_tick")):
+        return False
+    fps = int(fields["time_scale"]) / (2 * int(fields["num_units_in_tick"]))
+    return not math.isclose(fps, float(Fraction(rate)), rel_tol=0.01)
+
+
+def _channel_warnings(text):
+    """Look for a dead stereo side, repeated flat peaks or an exceptional sample jump."""
+    channels = re.split(r"\] Channel: \d+", text)[1:]
+    silent = 0
+    warnings = set()
+    for channel in channels:
+        stats = dict(re.findall(r"\] ([A-Za-z ]+): (-inf|[-.\d]+)", channel))
+        if stats.get("Peak level dB") == "-inf":
+            silent += 1
+            continue
+        if float(stats.get("Flat factor", 0)) > 15 and float(stats.get("Peak count", 0)) > 100:
+            warnings.add("possible_clipping")
+        if float(stats.get("Max difference", 0)) > max(0.25, 50 * float(stats.get("RMS difference", 0))):
+            warnings.add("possible_click")
+    if len(channels) == 2 and silent == 1:
+        warnings.add("silent_stereo_channel")
+    return sorted(warnings)
+
+
+def _pulse_drift(cuts, marks):
+    """Only judge repeated strong flash/beep edges, not general lip sync."""
+    # The last edge may fall too near the end for silencedetect's half-second window.
+    if min(len(cuts), len(marks)) < 6 or abs(len(cuts) - len(marks)) > 1:
+        return False
+    offsets = [float(t) - cut for cut, (_, t) in zip(cuts, marks)]
+    steps = [b - a for a, b in zip(offsets, offsets[1:])]
+    return (abs(offsets[0]) < 0.08 and abs(offsets[-1]) > 0.25
+            and (min(steps) >= -0.02 or max(steps) <= 0.02))
+
+
 def coverage(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
     """Where the picture is black, and where the sound a player picks really stops. Numbers, never verdicts."""
     streams = probe_streams(video, ffbin).get("streams", [])
-    result = {}
+    warnings, cuts, freezes = [], [], []
+    result = {"warnings": warnings}
     pictures = [s for s in streams if s["codec_type"] == "video"]
     shown = next((n for n, s in enumerate(pictures) if not s["cover"]), None)
     if shown is not None:
         # pic_th: words on black cover under 2 percent of the screen, and they are a picture; a stray pixel of grain is not
-        length, text = _watch(video, ffbin, f"[0:v:{shown}]scale=320:-2,blackdetect=d=0.5:pix_th=0.10:pic_th=0.9999")
+        length, text = _watch(video, ffbin, f"[0:v:{shown}]scale=320:-2,blackdetect=d=0.5:pix_th=0.10:pic_th=0.9999,"
+                              "freezedetect=n=-60dB:d=3,scdet=t=40")
+        cuts = [float(x) for x in re.findall(r"lavfi\.scd\.time: ([\d.]+)", text)]
+        freezes = [float(x) for x in re.findall(r"freeze_start: ([\d.]+)", text)]
+        if pictures[shown].get("rotation", 0) % 180:
+            warnings.append("verify_display_rotation")
+        if _rate_conflict(video, ffbin, shown, pictures[shown]):
+            warnings.append("frame_rate_conflict")
         black = [(float(a), float(b)) for a, b in _BLACK.findall(text)]
         start, end = max(black, key=lambda x: x[1] - x[0], default=(0.0, 0.0))
         result.update(picture_seconds=length, black_seconds=round(sum(b - a for a, b in black), 2),
                       longest_black=[start, end])
     if any(s["codec_type"] == "audio" for s in streams):
-        length, text = _watch(video, ffbin, f"[0:a:{main_track(streams)}]silencedetect=n=-60dB:d=0.5")
+        source = f"[0:a:{main_track(streams)}]"
+        length, text = _watch(video, ffbin, source + "aformat=sample_fmts=flt,silencedetect=n=-60dB:d=0.5,"
+                              "astats=measure_perchannel=Peak_level+Flat_factor+Peak_count+Max_difference+RMS_difference:"
+                              "measure_overall=none")
+        warnings.extend(_channel_warnings(text))
         marks = _SILENCE.findall(text)
         last = length
         for n, (kind, at) in enumerate(marks):  # FFmpeg may or may not print an end for a silence that reaches the end
@@ -124,6 +192,19 @@ def coverage(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
                 last = max(0.0, float(at))
                 break
         result.update(sound_seconds=length, last_sound=round(last, 2))
+        if _pulse_drift(cuts, marks):
+            warnings.append("possible_av_drift")
+        elif len(marks) == 2 and 0.1 < float(marks[0][1]) < float(marks[1][1]) < length - 0.1:
+            # A hard mute goes from audible to digital silence in a sample or two.
+            _, quiet = _watch(video, ffbin, source + "aformat=sample_fmts=flt,silencedetect=n=-100dB:d=0.5")
+            digital = _SILENCE.findall(quiet)
+            if len(digital) == 2 and all(abs(float(a) - float(b)) < 0.0001
+                                         for (_, a), (_, b) in zip(marks, digital)):
+                warnings.append("possible_audio_dropout")
+    # A static title card is not a moving picture that stopped. Exclude black and silent tails.
+    if any(0.1 < t < result.get("last_sound", result["picture_seconds"]) - 3
+           and not any(a - 0.1 <= t <= b for a, b in black) for t in freezes):
+        warnings.append("possible_frozen_picture")
     return result
 
 
@@ -168,6 +249,18 @@ def _line_up(song: list, heard: list) -> tuple:
     return max((alike(n), n) for n in range(half - len(song), len(heard) - half + 1))
 
 
+def _centroids(path, track, ffbin, trim=""):
+    """Brightness in Hz every 100 ms, independent of the volume envelope."""
+    r = _run([str(Path(ffbin) / "ffmpeg.exe"), "-nostdin", "-v", "error", "-i", str(path),
+              "-map", f"0:a:{track}", "-af", trim + "aresample=16000,aformat=channel_layouts=mono,"
+              "aspectralstats=win_size=1600:overlap=0:measure=centroid,"
+              "ametadata=print:key=lavfi.aspectralstats.1.centroid:file=-", "-f", "null", "-"])
+    values = [_seconds(v) for v in re.findall(r"\.centroid=(\S+)", r.stdout)]
+    if r.returncode or not values:
+        raise RuntimeError("could not measure spectral shape")
+    return values
+
+
 def compare_master(video: Path, master: Path, ffbin=DEFAULT_FFBIN) -> dict:
     """Is the whole master song in the video? Lines the two up by how loud they are over time.
     Returns where the song starts in the video, how alike they are (1.0 is the same) as a whole and in the details
@@ -199,6 +292,21 @@ def compare_master(video: Path, master: Path, ffbin=DEFAULT_FFBIN) -> dict:
         if max(a) > -70 or max(b) > -70:  # a band that is empty in both says nothing
             bands.append((shape(_details(a), _details(b))[0], shape(a, b)[1]))
     gains = [g for _, g in bands if g is not None]
+    ref, mix = _centroids(master, 0, ffbin), _centroids(video, track, ffbin, later)
+    pairs = [(ref[i], mix[i + shift]) for i in range(lo, hi) if not gone[i] and song[i] > audible
+             and i < len(ref) and i + shift < len(mix) and ref[i] and mix[i + shift]]
+    # Reject opposing spectral motion even if the amplitude accents match perfectly.
+    spectral_conflict = False
+    if len(pairs) >= 10 and abs(median(math.log2(b / a) for a, b in pairs)) > 0.25:
+        try:
+            spectral_conflict = correlation(*zip(*pairs)) < -0.5
+        except StatisticsError:
+            pass  # A constant note supplies no motion to compare.
+    # Join missing notes across short rests only when the master itself is quiet there.
+    missing_steps = [i for i, g in enumerate(gone) if g]
+    for left, right in zip(missing_steps, missing_steps[1:]):
+        if 1 < right - left <= 4 and max(song[left + 1:right]) <= audible:
+            gone[left + 1:right] = [True] * (right - left - 1)
     missing, start = [], None
     for n, g in enumerate(gone + [False]):
         if g and start is None:
@@ -209,7 +317,8 @@ def compare_master(video: Path, master: Path, ffbin=DEFAULT_FFBIN) -> dict:
             start = None
     return {"master": Path(master).name, "starts_at": round(shift * STEP + bool(later) * STEP / 2, 2), "alike": round(same, 3),
             "worst_band": round(min((x for x, _ in bands), default=0.0), 3),
-            "balance_db": round(max(gains, default=0.0) - min(gains, default=0.0), 1), "missing": missing}
+            "balance_db": round(max(gains, default=0.0) - min(gains, default=0.0), 1), "missing": missing,
+            "spectral_conflict": spectral_conflict}
 
 
 def _loudness_of(video: Path, ffbin, graph: str) -> dict:
