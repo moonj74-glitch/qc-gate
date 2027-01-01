@@ -1,7 +1,7 @@
 # QC Gate
 
 Read-only quality checks on finished videos: ffprobe stream info, EBU R128
-integrated loudness + true peak (ffmpeg ebur128), and a full decode pass
+integrated loudness + true peak (ffmpeg ebur128), black picture, where the sound stops, and a full decode pass
 (`-xerror`). Writes one Notes-Rule QC note into the folder; never modifies
 videos.
 
@@ -11,6 +11,8 @@ videos.
   peak were measured, and true peak is at or below the ceiling.
 - `FAIL` (exit 1): probe or decode failed, the file has no picture (`no_picture`; a cover image does
   not count), or true peak is above the ceiling.
+  Also `FAIL`: the picture is black from start to end (`picture_all_black`), the picture stops before the sound
+  (`picture_ends_early`), or the sound track a player picks is silent while another one has sound (`main_soundtrack_silent`).
 - `INCOMPLETE` (exit 2): a required measurement/check is missing or could not
   complete, including an empty scan. This is not a pass.
 
@@ -18,6 +20,12 @@ A video with no soundtrack, or a soundtrack that is silent all the way through, 
 `INCOMPLETE` and the note says which. If the videos are meant to have no sound, add
 `--silent-ok`: silence then passes, and any sound is a `FAIL`.
 Every sound track in the file is measured, not only the first. The loudest numbers count.
+
+Two things need a person's look, so they are `INCOMPLETE` and the note gives the times: sound that stops long before the
+picture (`sound_ends_early`: more than 10 seconds, or a quarter of a short video) and one long black stretch
+(`long_black_picture`: more than 5 seconds). If it is meant to be so, run it again with `--quiet-end-seconds 20` or
+`--black-seconds 20`. The note always says where the sound stops and where the picture ends. What this does not catch: a
+song cut off by a few seconds, a frozen picture, or silence in the middle.
 
 The default true-peak ceiling is **-1.0 dBFS**. It must be a finite number: "nan" or "inf" is refused (exit 2), because either would let every true peak pass.
 The ceiling is explicit:

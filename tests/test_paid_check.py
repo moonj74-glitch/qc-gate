@@ -34,7 +34,7 @@ def judge(tmp_path, **k):
 def test_sound_on_the_second_track_is_heard(tmp_path, monkeypatch):
     answer(monkeypatch, [("-70.0", "-inf"), ("-14.0", "-3.0")])
     assert judge(tmp_path, silent_ok=True) == ("FAIL", ["sound_where_silence_was_expected"])
-    assert judge(tmp_path)[0] == "PASS"
+    assert judge(tmp_path) == ("FAIL", ["main_soundtrack_silent"])  # heard, but not by someone who presses play
     answer(monkeypatch, [("-16.0", "-3.0"), ("-9.0", "-0.2")])
     assert judge(tmp_path) == ("FAIL", ["true_peak_over_ceiling"])
     answer(monkeypatch, [("-70.0", "-inf")] * 2)

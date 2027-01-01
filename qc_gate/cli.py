@@ -22,6 +22,10 @@ from . import __version__
 from .checks import DEFAULT_FFBIN, VIDEO_EXTS, check_video
 
 DEFAULT_TRUE_PEAK_CEILING_DBFS = -1.0
+# Jason's approved videos hold the last picture for 8 seconds after the song (measured 2027-01-01).
+# shortcut: a song cut off by less than this still passes, compare with the master sound when that matters.
+DEFAULT_QUIET_END_SECONDS = 10.0  # or a quarter of the video, whichever is shorter
+DEFAULT_BLACK_SECONDS = 5.0
 EXIT_BY_STATUS = {"PASS": 0, "FAIL": 1, "INCOMPLETE": 2}
 
 
@@ -36,6 +40,21 @@ def finite_dbfs(text: str) -> float:
     return value
 
 
+def seconds(text: str) -> float:
+    """A limit in seconds. "nan" or "inf" would switch the check off without saying so."""
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number: {text!r}")
+    if not math.isfinite(value) or value < 0:
+        raise argparse.ArgumentTypeError(f"the limit must be 0 seconds or more, not {text!r}")
+    return value
+
+
+def clock(at: float) -> str:
+    return f"{int(at // 60)}:{at % 60:04.1f}"
+
+
 def soundtrack(result: dict) -> str:
     """"none" (no audio in the file), "silent" (audio, every sample zero) or "sound"."""
     streams = result.get("streams") or {}
@@ -45,7 +64,8 @@ def soundtrack(result: dict) -> str:
     return "silent" if (result.get("loudness") or {}).get("silent") else "sound"
 
 
-def assess_result(result: dict, true_peak_ceiling_dbfs=DEFAULT_TRUE_PEAK_CEILING_DBFS, silent_ok: bool = False):
+def assess_result(result: dict, true_peak_ceiling_dbfs=DEFAULT_TRUE_PEAK_CEILING_DBFS, silent_ok: bool = False,
+                  quiet_end: float | None = None, black_ok: float = DEFAULT_BLACK_SECONDS):
     """Return (status, reasons) without hiding failed or missing checks.
 
     A video with no sound is never a quiet PASS: it is INCOMPLETE and says why, unless
@@ -85,6 +105,22 @@ def assess_result(result: dict, true_peak_ceiling_dbfs=DEFAULT_TRUE_PEAK_CEILING
             failures.append("sound_where_silence_was_expected")
         elif true_peak > true_peak_ceiling_dbfs:
             failures.append("true_peak_over_ceiling")
+    cover = result.get("coverage") or {}
+    picture, last_sound = cover.get("picture_seconds"), cover.get("last_sound")
+    if picture:
+        start, end = cover["longest_black"]
+        if cover["black_seconds"] >= 0.95 * picture:
+            failures.append("picture_all_black")
+        elif end - start > black_ok:
+            incomplete.append("long_black_picture")
+    if track == "sound" and not silent_ok:
+        if loudness.get("main_silent"):  # another track has sound, but a player picks the silent one
+            failures.append("main_soundtrack_silent")
+        elif picture and last_sound is not None:
+            if picture - last_sound > (min(DEFAULT_QUIET_END_SECONDS, picture / 4) if quiet_end is None else quiet_end):
+                incomplete.append("sound_ends_early")
+            elif last_sound - picture > 1.0:
+                failures.append("picture_ends_early")
     if loudness.get("ok") is False and integrated is not None and true_peak is not None:
         incomplete.append("loudness_measurement_incomplete")
     if result.get("check_error"):
@@ -106,17 +142,18 @@ def overall_status(results: list[dict]) -> str:
     return "PASS"
 
 
-def note_text(results: list[dict], true_peak_ceiling_dbfs=DEFAULT_TRUE_PEAK_CEILING_DBFS, silent_ok: bool = False) -> str:
+def note_text(results: list[dict], true_peak_ceiling_dbfs=DEFAULT_TRUE_PEAK_CEILING_DBFS, silent_ok: bool = False,
+              **limits) -> str:
     today = dt.date.today().isoformat()
     for r in results:
         if r.get("qc_status") is None:
-            r["qc_status"], r["qc_reasons"] = assess_result(r, true_peak_ceiling_dbfs, silent_ok)
+            r["qc_status"], r["qc_reasons"] = assess_result(r, true_peak_ceiling_dbfs, silent_ok, **limits)
     status = overall_status(results)
     lines = [
         f"# NOTES - QC Gate - {today}",
         f"{today} QC Gate (Vibe Computer Code, qc-gate {__version__}): scanned {len(results)} video(s) in this folder.",
         f"Overall: **{status}**. True-peak ceiling: {true_peak_ceiling_dbfs} dBFS. Exit codes: PASS=0, FAIL=1, INCOMPLETE=2.",
-        "Read-only check; no video was modified. PASS covers probe/decode/measurements/true peak only; integrated loudness still needs judgment against your target.",
+        "Read-only check; no video was modified. PASS covers probe/decode/measurements/true peak, an all-black or long black picture, and sound that stops before the picture; integrated loudness still needs judgment against your target.",
         "",
     ]
     for r in results:
@@ -135,11 +172,14 @@ def note_text(results: list[dict], true_peak_ceiling_dbfs=DEFAULT_TRUE_PEAK_CEIL
             dec = "n/a"
         qc_status = r.get("qc_status")
         reasons = r.get("qc_reasons")
-        if qc_status is None:
-            qc_status, reasons = assess_result(r, true_peak_ceiling_dbfs, silent_ok)
         reason_text = f"; reasons: {', '.join(reasons)}" if reasons else ""
+        cover, where = r.get("coverage") or {}, ""
+        if track == "sound" and cover.get("picture_seconds") and cover.get("last_sound") is not None:
+            where += f"; sound stops at {clock(cover['last_sound'])}, picture ends at {clock(cover['picture_seconds'])}"
+        if "long_black_picture" in (reasons or ()):
+            where += "; black from {} to {}".format(*map(clock, cover["longest_black"]))
         lines.append(f"- **{qc_status}** {Path(r['file']).name} ({r.get('size_mb', 'n/a')} MB): "
-                     f"integrated {lufs}, true peak {peak}, decode {dec}{reason_text}")
+                     f"integrated {lufs}, true peak {peak}, decode {dec}{reason_text}{where}")
     return "\n".join(lines) + "\n"
 
 
@@ -157,6 +197,11 @@ def main(argv=None) -> int:
                    help=f"FAIL above this true peak (default {DEFAULT_TRUE_PEAK_CEILING_DBFS} dBFS)")
     s.add_argument("--silent-ok", action="store_true",
                    help="these videos are meant to have no sound: silence passes, and any sound FAILS")
+    s.add_argument("--quiet-end-seconds", type=seconds,
+                   help=f"how long the picture may go on after the last sound (default {DEFAULT_QUIET_END_SECONDS}, "
+                        "or a quarter of the video if that is shorter)")
+    s.add_argument("--black-seconds", type=seconds, default=DEFAULT_BLACK_SECONDS,
+                   help=f"how long one black stretch may be (default {DEFAULT_BLACK_SECONDS}); all black always FAILS")
     a = p.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):  # a letter this window cannot show must not stop a finished check
         sys.stdout.reconfigure(errors="backslashreplace")
@@ -178,7 +223,7 @@ def main(argv=None) -> int:
             result = {"file": str(video), "size_mb": "n/a",
                       "check_error": f"{type(exc).__name__}: {exc}"}
         result["qc_status"], result["qc_reasons"] = assess_result(
-            result, a.true_peak_ceiling_dbfs, a.silent_ok)
+            result, a.true_peak_ceiling_dbfs, a.silent_ok, a.quiet_end_seconds, a.black_seconds)
         results.append(result)
     status = overall_status(results)
     if not out:

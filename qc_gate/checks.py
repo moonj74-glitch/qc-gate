@@ -36,6 +36,7 @@ def probe_streams(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
     streams = [{"codec_type": s.get("codec_type"), "codec": s.get("codec_name"),
                 "resolution": f"{s.get('width')}x{s.get('height')}" if s.get("width") else None,
                 "duration": s.get("duration"),
+                "default": bool((s.get("disposition") or {}).get("default")),
                 "cover": bool((s.get("disposition") or {}).get("attached_pic"))} for s in data.get("streams", [])]
     if not streams:
         return {"ok": False, "error": "No streams reported by ffprobe"}
@@ -64,6 +65,7 @@ def loudness(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
         return {**one, "tracks": count}
     tracks = [_loudness_of(video, ffbin, f"[0:a:{n}]ebur128=peak=true") for n in range(count)]
     sounding = [one for one in tracks if not (one["silent"] and one["ok"])]
+    main = tracks[main_track(seen["streams"])]
     if not sounding:
         return {**tracks[0], "ok": all(one["ok"] for one in tracks), "tracks": count}
 
@@ -71,7 +73,54 @@ def loudness(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
         return max((one[key] for one in sounding if one[key] is not None), default=None)
     broken = next((one for one in tracks if one["returncode"] != 0), None)
     return {**(broken or tracks[0]), "ok": all(one["ok"] for one in tracks), "silent": False, "tracks": count,
+            "main_silent": main["silent"] and main["ok"],
             "integrated_lufs": loudest("integrated_lufs"), "true_peak_dbfs": loudest("true_peak_dbfs")}
+
+
+def main_track(streams: list) -> int:
+    """Which sound track a player picks by itself: the first one marked default, else the first."""
+    sound = [s for s in streams if s["codec_type"] == "audio"]
+    return next((n for n, s in enumerate(sound) if s.get("default")), 0)
+
+
+_BLACK = re.compile(r"black_start:\s*(-?[\d.]+)\s+black_end:\s*(-?[\d.]+)")
+_SILENCE = re.compile(r"silence_(start|end):\s*(-?[\d.]+)")
+_LENGTH = re.compile(r"^out_time_us=(\d+)", re.M)
+
+
+def _watch(video: Path, ffbin, graph: str):
+    """Play one track through a detector. Returns (real length in seconds, what the detector printed).
+    The length is counted while decoding, because the one written in the file can be wrong or missing."""
+    r = _run([str(Path(ffbin) / "ffmpeg.exe"), "-hide_banner", "-nostats", "-nostdin", "-progress", "pipe:1",
+              "-i", str(video), "-filter_complex", graph + "[out]", "-map", "[out]", "-f", "null", "-"])  # only this track
+    seen = _LENGTH.findall(r.stdout)
+    if r.returncode != 0 or not seen:
+        raise RuntimeError(f"could not be measured: {r.stderr.strip()[-200:]}")
+    return int(seen[-1]) / 1e6, r.stderr
+
+
+def coverage(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
+    """Where the picture is black, and where the sound a player picks really stops. Numbers, never verdicts."""
+    streams = probe_streams(video, ffbin).get("streams", [])
+    result = {}
+    pictures = [s for s in streams if s["codec_type"] == "video"]
+    shown = next((n for n, s in enumerate(pictures) if not s["cover"]), None)
+    if shown is not None:
+        length, text = _watch(video, ffbin, f"[0:v:{shown}]scale=320:-2,blackdetect=d=0.5:pix_th=0.10")
+        black = [(float(a), float(b)) for a, b in _BLACK.findall(text)]
+        start, end = max(black, key=lambda x: x[1] - x[0], default=(0.0, 0.0))
+        result.update(picture_seconds=length, black_seconds=round(sum(b - a for a, b in black), 2),
+                      longest_black=[start, end])
+    if any(s["codec_type"] == "audio" for s in streams):
+        length, text = _watch(video, ffbin, f"[0:a:{main_track(streams)}]silencedetect=n=-60dB:d=0.5")
+        marks = _SILENCE.findall(text)
+        last = length
+        for n, (kind, at) in enumerate(marks):  # FFmpeg may or may not print an end for a silence that reaches the end
+            if kind == "start" and (n + 1 == len(marks) or float(marks[n + 1][1]) >= length - 0.1):
+                last = max(0.0, float(at))
+                break
+        result.update(sound_seconds=length, last_sound=round(last, 2))
+    return result
 
 
 def _loudness_of(video: Path, ffbin, graph: str) -> dict:
@@ -110,7 +159,8 @@ def decode_errors(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
 
 def check_video(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
     result = {"file": str(video), "size_mb": round(Path(video).stat().st_size / 2**20, 1)}
-    for name, check in (("streams", probe_streams), ("loudness", loudness), ("decode", decode_errors)):
+    for name, check in (("streams", probe_streams), ("loudness", loudness), ("decode", decode_errors),
+                        ("coverage", coverage)):
         try:
             result[name] = check(video, ffbin)
         except Exception as exc:  # one check that times out does not throw away the others
