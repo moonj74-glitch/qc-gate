@@ -1,5 +1,6 @@
 """A song cut off by a few seconds used to PASS. Compared with the finished song, it does not.
 Made-up sounds, real FFmpeg. Claude, Opus 5.6 (claude-opus-5-6), 2027-01-01."""
+import math
 import random
 import struct
 import subprocess
@@ -67,6 +68,32 @@ def test_another_song_is_not_judged(tmp_path):
     verdict, _, note = judge(v, song(tmp_path / "b.wav", 2))
     assert verdict == ("INCOMPLETE", ["not_the_same_recording_as_the_master"])
     assert "not the same recording" in note
+
+
+def tone(path, hertz, seed=1, rate=16000):
+    """One steady note whose loudness changes exactly as the other one's does."""
+    r, out = random.Random(seed), bytearray()
+    for k in range(60):
+        top = 12000 * 10 ** (-r.uniform(0, 24) / 20)
+        out += b"".join(struct.pack("<h", int(top * math.sin(2 * math.pi * hertz * n / rate)))
+                        for n in range(k * 6400, (k + 1) * 6400))
+    with wave.open(str(path), "wb") as w:
+        w.setparams((1, 2, rate, 0, "NONE", ""))
+        w.writeframes(bytes(out))
+    return path
+
+
+@pytest.mark.parametrize("other", [900, 320, 3000])
+def test_another_sound_with_the_same_loudness_is_not_the_song(tmp_path, other):
+    """Found by GPT, 2027-01-01: 200 Hz and 900 Hz with one loudness pattern came out as the same song."""
+    v = video(tmp_path / "v.mp4", tone(tmp_path / "a.wav", 200), seconds=24)
+    assert judge(v, tmp_path / "a.wav")[0] == ("PASS", [])
+    assert judge(v, tone(tmp_path / "b.wav", other))[0] == ("INCOMPLETE", ["not_the_same_recording_as_the_master"])
+
+
+def test_a_warmer_master_is_still_the_same_song(tmp_path):
+    m = song(tmp_path / "m.wav")
+    assert judge(video(tmp_path / "v.mp4", m, "bass=g=5,treble=g=-3,volume=-6dB"), m)[0] == ("PASS", [])
 
 
 def test_a_master_that_is_no_sound_is_never_a_pass(tmp_path):

@@ -26,9 +26,9 @@ DEFAULT_TRUE_PEAK_CEILING_DBFS = -1.0
 # shortcut: a song cut off by less than this still passes, use --master when that matters.
 DEFAULT_QUIET_END_SECONDS = 10.0  # or a quarter of the video, whichever is shorter
 DEFAULT_BLACK_SECONDS = 5.0
-# Measured 2027-01-01: 13 finished videos with their own song gave 0.97 to 1.0. Wrong songs gave at most 0.90, and at most 0.80
-# where nothing was missing, which is what a PASS needs as well.
-SAME_SONG = 0.93
+# Measured 2027-01-01 on finished videos. With their own song: 0.97 to 1.0 as a whole, 0.95 or more in the worst band, balance
+# within 0.2 dB. With another song (21 pairs): at most 0.90 as a whole and 0.80 in the worst band.
+SAME_SONG, SAME_BAND, SAME_BALANCE_DB = 0.93, 0.87, 10.0  # balance: room for another mastering, not for another instrument
 EXIT_BY_STATUS = {"PASS": 0, "FAIL": 1, "INCOMPLETE": 2}
 
 
@@ -56,6 +56,10 @@ def seconds(text: str) -> float:
 
 def clock(at: float) -> str:
     return f"{int(at // 60)}:{at % 60:04.1f}"
+
+
+def same_recording(song: dict) -> bool:
+    return song["alike"] >= SAME_SONG and song["worst_band"] >= SAME_BAND and song["balance_db"] <= SAME_BALANCE_DB
 
 
 def soundtrack(result: dict) -> str:
@@ -126,7 +130,7 @@ def assess_result(result: dict, true_peak_ceiling_dbfs=DEFAULT_TRUE_PEAK_CEILING
                 failures.append("picture_ends_early")
     song = result.get("song")
     if song and track == "sound":
-        if song["alike"] < SAME_SONG:
+        if not same_recording(song):
             incomplete.append("not_the_same_recording_as_the_master")
         elif song["missing"]:
             failures.append("part_of_the_song_is_missing")
@@ -190,8 +194,9 @@ def note_text(results: list[dict], true_peak_ceiling_dbfs=DEFAULT_TRUE_PEAK_CEIL
         song = r.get("song")
         if song and track == "sound":
             where += f"; compared with {song['master']}: "
-            if song["alike"] < SAME_SONG:
-                where += f"not the same recording, or too different to judge (likeness {song['alike']:.2f})"
+            if not same_recording(song):
+                where += (f"not the same recording, or too different to judge (likeness {song['alike']:.2f}, "
+                          f"worst band {song['worst_band']:.2f}, balance {song['balance_db']:.1f} dB apart)")
             elif song["missing"]:
                 where += "missing from the song " + ", ".join(f"{clock(x)} to {clock(y)}" for x, y in song["missing"])
             else:
