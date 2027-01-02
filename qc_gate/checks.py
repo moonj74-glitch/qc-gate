@@ -349,6 +349,15 @@ def compare_master(video: Path, master: Path, ffbin=DEFAULT_FFBIN, mutes=()) -> 
     for left, right in zip(missing_steps, missing_steps[1:]):
         if 1 < right - left <= 5 and max(song[left + 1:right]) <= audible:
             gone[left + 1:right] = [True] * (right - left - 1)
+    # A song of short notes and long rests: half a second of notes missing in a row, with none heard between, is one hole.
+    row = []
+    for n, v in enumerate(song + [0.0]):
+        if n < len(song) and gone[n]:
+            row.append(n)
+        elif v > audible:
+            if len(row) >= 5:
+                gone[row[0]:row[-1] + 1] = [True] * (row[-1] + 1 - row[0])
+            row = []
     missing, start = [], None
     for n, g in enumerate(gone + [False]):
         if g and start is None:

@@ -130,3 +130,31 @@ def test_the_two_options_that_contradict_each_other(tmp_path, capsys):
     with pytest.raises(SystemExit):
         main(["scan", "--folder", str(tmp_path), "--master", "x.wav", "--silent-ok"])
     assert "do not go together" in capsys.readouterr().err
+
+
+def pips(path, seconds=10, every=1.25):
+    """Short notes with long rests between them, each as loud as it likes."""
+    r, out, rate = random.Random(3), bytearray(), 8000
+    loud = [r.uniform(3000, 12000) for _ in range(99)]
+    high = [r.choice((150, 500, 900, 2600)) for _ in range(99)]
+    late = [r.uniform(0, 0.5) for _ in range(99)]  # an even beat would fit in more than one place
+    late[0] = late[2] = late[3] = late[4] = 0
+    for n in range(int(seconds * rate)):
+        k, at = divmod(n / rate, every)
+        at -= late[int(k)]
+        out += struct.pack("<h", int(loud[int(k)] * math.sin(2 * math.pi * high[int(k)] * n / rate)) if 0 <= at < 0.3 else 0)
+    with wave.open(str(path), "wb") as w:
+        w.setparams((1, 2, rate, 0, "NONE", ""))
+        w.writeframes(bytes(out))
+    return path
+
+
+@pytest.mark.parametrize("sound, seconds, gone", [
+    ("atrim=0:5", 5, (5, 9.3)), ("atrim=5,asetpts=PTS-STARTPTS", 5, (0, 4.1)), ("volume=0:enable='between(t,2.4,6.2)'", 10, (2.5, 5.3))])
+def test_half_of_a_song_of_short_notes_is_missed(tmp_path, sound, seconds, gone):
+    """Found by Vibe Computer Code, 2027-01-02: half the song was gone and the note said no part of it was missing."""
+    m = pips(tmp_path / "m.wav")
+    assert judge(video(tmp_path / "whole.mp4", m, seconds=10), m)[1]["missing"] == []
+    (status, reasons), found, note = judge(video(tmp_path / "v.mp4", m, sound, seconds), m)
+    assert status == "FAIL" and "part_of_the_song_is_missing" in reasons and "no part of it is missing" not in note
+    assert abs(found["missing"][0][0] - gone[0]) <= 0.2 and abs(found["missing"][-1][1] - gone[1]) <= 0.2

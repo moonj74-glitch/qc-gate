@@ -52,7 +52,7 @@ An opening, credits or an outro around the song do no harm, nor does a softer or
 different version should come out as `INCOMPLETE` (`not_the_same_recording_as_the_master`): use the version that belongs in the video. It compares
 loudness over time, ten times a second, as a whole and beat by beat in the bass, the middle and the high sounds. That tells his songs and
 their versions apart; it is not proof of identity. The comparison also checks for opposing changes in sound brightness
-and joins missing notes across rests of up to 0.4 seconds in the master. It can miss isolated gaps under half a second, the last quiet end of a fade,
+and joins missing notes across rests of up to 0.4 seconds in the master, and across longer rests when half a second of notes or more is missing in a row. It can miss isolated gaps under half a second, the last quiet end of a fade,
 a small edit such as one changed word, bad sound, or lips that are out of step.
 
 The default true-peak ceiling is **-1.0 dBFS**. It must be a finite number: "nan" or "inf" is refused (exit 2), because either would let every true peak pass.
