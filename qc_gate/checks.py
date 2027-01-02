@@ -207,6 +207,8 @@ def coverage(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
         begins = sounds[main_track(streams)].get("start")
         if shown is not None and begins is not None and (pictures[shown].get("start") or 0) - begins > 1:
             warnings.append("picture_starts_late")
+        if shown is not None and begins is not None and begins - (pictures[shown].get("start") or 0) > 1:
+            warnings.append("sound_starts_late")
         # A player is silent where packets are missing, so the measurement is too.
         source = f"[0:a:{main_track(streams)}]aresample=async=1:first_pts=0,"
         length, text = _watch(video, ffbin, source + "aformat=sample_fmts=flt,silencedetect=n=-60dB:d=0.5,"
