@@ -39,7 +39,7 @@ def test_an_all_black_video_fails(tmp_path, ending):
     assert judge(v, black_ok=99)[0] == "FAIL"
 
 
-@pytest.mark.parametrize("words", ["60:3", "3:3"])
+@pytest.mark.parametrize("words", ["60:3", "3:9"])  # a line, or the one word "I"; a smaller dot is a speck
 def test_words_on_black_are_a_picture(tmp_path, words):
     """A lyric or credit line covers less than 2 percent of the screen (found by Claude Fable, 2027-01-01)."""
     w, h = words.split(":")

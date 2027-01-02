@@ -31,7 +31,9 @@ an unusually sharp sample jump, or abrupt internal mutes of at least half a seco
 Pauses also present in the matching master do not trigger the mute warning.
 Still pictures and a last picture held for up to 20 seconds while the song ends are allowed. Check a picture that stops earlier and
 never moves again (`possible_frozen_picture`). `frame_timing_slip` means a few frames carry the same time: every frame was read and the
-video plays, but the cut can be exported again for a clean file. Also check sideways display metadata (which can be intentional on a phone),
+video plays, but the cut can be exported again for a clean file.
+`picture_starts_late` means the sound begins more than a second before the first picture. `sound_cancels_in_mono` means left and right are
+opposites, so a phone with one speaker plays almost nothing. Also check sideways display metadata (which can be intentional on a phone),
 or conflicting progressive H.264 and constant container frame rates. The drift check compares repeated strong flashes
 with sound/silence transitions, not lips with singing. These are warning signs, not a guarantee that every fault is caught.
 Without `--master`, a cut ending or a gap can still pass.

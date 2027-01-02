@@ -40,7 +40,7 @@ def probe_streams(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
     data = json.loads(r.stdout or "{}")
     streams = [{"codec_type": s.get("codec_type"), "codec": s.get("codec_name"),
                 "resolution": f"{s.get('width')}x{s.get('height')}" if s.get("width") else None,
-                "duration": s.get("duration"),
+                "duration": s.get("duration"), "start": _seconds(s.get("start_time")),
                 "default": bool((s.get("disposition") or {}).get("default")),
                 "cover": bool((s.get("disposition") or {}).get("attached_pic"))} for s in data.get("streams", [])]
     if not streams:
@@ -140,7 +140,7 @@ def _channel_warnings(text):
     windows = re.split(r"\] frame:\s*\d+\s+pts:", text)[1:]
     if not windows:
         raise RuntimeError("no channel measurements")
-    dead = 0
+    dead, phases = 0, []
     for window in windows:
         channels = {}
         for n, key, value in re.findall(r"lavfi\.astats\.(\d+)\.(\w+)=(\S+)", window):
@@ -151,9 +151,14 @@ def _channel_warnings(text):
         dead = dead + 1 if len(peaks) == 2 and peaks.count("-inf") == 1 else 0
         if dead >= 3 or dead == len(windows):
             warnings.add("silent_stereo_channel")
+        phase = re.search(r"lavfi\.aphasemeter\.phase=(\S+)", window)
+        if phase and len(peaks) == 2 and max(map(float, peaks)) > -60:
+            phases.append(float(phase[1]))
         for c in channels.values():
             if float(c["Flat_factor"]) > 15 and float(c["Peak_count"]) > 100:
                 warnings.add("possible_clipping")
+    if phases and median(phases) < -0.5:  # left and right are opposites; a phone with one speaker plays almost nothing
+        warnings.add("sound_cancels_in_mono")
     return sorted(warnings)
 
 
@@ -178,9 +183,13 @@ def coverage(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
     if shown is None:
         shown = next((n for n, s in enumerate(pictures) if not s["cover"]), None)
     if shown is not None:
-        # pic_th: words on black cover under 2 percent of the screen, and they are a picture; a stray pixel of grain is not
-        length, text = _watch(video, ffbin, f"[0:v:{shown}]scale=320:-2,blackdetect=d=0.5:pix_th=0.10:pic_th=0.9999,"
-                              "freezedetect=n=-60dB:d=3,scdet=t=40")
+        # Black means dark, and no strong color either: deep blue words have almost no brightness of their own.
+        # Color needs 20 steps more than brightness, because grain shows up in color first.
+        # pic_th: words on black cover under 2 percent of the screen, and they are a picture; a speck in a corner is not
+        length, text = _watch(video, ffbin, f"[0:v:{shown}]scale=320:-2,split[m][k];[k]format=gbrp,split[k][c];[k]format=gray[k];[c]extractplanes=g+b+r[g][b][r];"
+                              "[g][b]blend=all_mode=lighten[gb];[gb][r]blend=all_mode=lighten,lut=c0='max(val-20,0)'[c];[k][c]blend=all_mode=lighten,"
+                              "blackdetect=d=0.5:pix_th=0.10:pic_th=0.9996,nullsink;"
+                              "[m]freezedetect=n=-60dB:d=3,scdet=t=40")
         cuts = [float(x) for x in re.findall(r"lavfi\.scd\.time: ([\d.]+)", text)]
         still = re.findall(r"freeze_(start|end): ([\d.]+)", text)
         # Stills and credits are held on purpose. Only a picture that never moves again can have stopped.
@@ -193,12 +202,17 @@ def coverage(video: Path, ffbin=DEFAULT_FFBIN) -> dict:
         start, end = max(black, key=lambda x: x[1] - x[0], default=(0.0, 0.0))
         result.update(picture_seconds=length, black_seconds=round(sum(b - a for a, b in black), 2),
                       longest_black=[start, end])
-    if any(s["codec_type"] == "audio" for s in streams):
-        source = f"[0:a:{main_track(streams)}]"
+    sounds = [s for s in streams if s["codec_type"] == "audio"]
+    if sounds:
+        begins = sounds[main_track(streams)].get("start")
+        if shown is not None and begins is not None and (pictures[shown].get("start") or 0) - begins > 1:
+            warnings.append("picture_starts_late")
+        # A player is silent where packets are missing, so the measurement is too.
+        source = f"[0:a:{main_track(streams)}]aresample=async=1:first_pts=0,"
         length, text = _watch(video, ffbin, source + "aformat=sample_fmts=flt,silencedetect=n=-60dB:d=0.5,"
                               "astats=measure_perchannel=Max_difference+RMS_difference:measure_overall=none,"
                               "asetnsamples=n=24000:p=0,astats=metadata=1:reset=1:measure_overall=none:"
-                              "measure_perchannel=Peak_level+Flat_factor+Peak_count,ametadata=print")
+                              "measure_perchannel=Peak_level+Flat_factor+Peak_count,aphasemeter=video=0,ametadata=print")
         warnings.extend(_channel_warnings(text))
         marks = _SILENCE.findall(text)
         last = length
